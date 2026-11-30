@@ -1,0 +1,49 @@
+name: Bug report / Segnala un problema
+description: Something doesn't work as expected. / Qualcosa non funziona come previsto.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Remove file names or paths you don't want to share before posting.
+        Grazie per la segnalazione! Togli nomi di file o percorsi che non vuoi condividere prima di pubblicare.
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and Mac / Versione di macOS e Mac
+      placeholder: "e.g. macOS 26.1, MacBook Air M2"
+    validations:
+      required: true
+  - type: input
+    id: disks
+    attributes:
+      label: Source and destination / Sorgente e destinazione
+      placeholder: "e.g. USB disk → NAS over SMB"
+    validations:
+      required: true
+  - type: dropdown
+    id: network
+    attributes:
+      label: Connection / Collegamento
+      options:
+        - Wi-Fi
+        - Ethernet
+        - Local disks only / Solo dischi locali
+    validations:
+      required: true
+  - type: input
+    id: settings
+    attributes:
+      label: Profile, streams, buffer / Profilo, flussi, buffer
+      placeholder: "e.g. Wi-Fi Massima Banda, 16, 8 MB"
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what you expected / Cosa è successo e cosa ti aspettavi
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Error log, if any / Log degli errori, se c'è
+      render: text
