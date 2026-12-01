@@ -1,0 +1,413 @@
+using System.Diagnostics;
+using TurboCopy.Core;
+using Xunit;
+
+namespace TurboCopy.Tests;
+
+public sealed class CopyEngineTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "TurboCopyTests-" + Guid.NewGuid().ToString("N"));
+
+    public CopyEngineTests() => Directory.CreateDirectory(_root);
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_root))
+                Directory.Delete(_root, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+    }
+
+    [Fact]
+    public void ParallelCopyResumeExclusionsAndSparsebundle()
+    {
+        var src = Path.Combine(_root, "src");
+        var dst = Path.Combine(_root, "dst");
+        var sub = Path.Combine(src, "sub");
+        var bundle = Path.Combine(src, "Backup.sparsebundle");
+        Directory.CreateDirectory(sub);
+        Directory.CreateDirectory(bundle);
+        Directory.CreateDirectory(Path.Combine(src, "$RECYCLE.BIN"));
+        Directory.CreateDirectory(Path.Combine(src, "System Volume Information"));
+        Directory.CreateDirectory(Path.Combine(src, ".Spotlight-V100"));
+        Directory.CreateDirectory(Path.Combine(src, ".Trashes"));
+        Directory.CreateDirectory(Path.Combine(src, ".fseventsd"));
+        Directory.CreateDirectory(Path.Combine(src, ".TemporaryItems"));
+        Directory.CreateDirectory(Path.Combine(src, ".AppleDouble"));
+
+        var data1 = new byte[64 * 1024];
+        var data2 = new byte[128 * 1024];
+        Array.Fill(data1, (byte)0x41);
+        Array.Fill(data2, (byte)0x42);
+        var file1 = Path.Combine(src, "file1.bin");
+        var file2 = Path.Combine(sub, "file2.bin");
+        File.WriteAllBytes(file1, data1);
+        File.WriteAllBytes(file2, data2);
+        var mtime = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(file1, mtime);
+        File.SetLastWriteTimeUtc(file2, mtime);
+
+        File.WriteAllText(Path.Combine(src, ".keep"), "keep");
+        File.WriteAllText(Path.Combine(src, ".DS_Store"), "junk");
+        File.WriteAllText(Path.Combine(src, "._file1.bin"), "apple");
+        File.WriteAllText(Path.Combine(src, "Thumbs.db"), "thumb");
+        File.WriteAllText(Path.Combine(src, "desktop.ini"), "ini");
+        File.WriteAllText(Path.Combine(src, ".VolumeIcon.icns"), "icon");
+        File.WriteAllText(Path.Combine(src, ".AppleDB"), "db");
+        File.WriteAllText(Path.Combine(src, "$RECYCLE.BIN", "gone.txt"), "bin");
+        File.WriteAllText(Path.Combine(src, "System Volume Information", "gone.txt"), "vol");
+        File.WriteAllText(Path.Combine(src, ".Spotlight-V100", "gone.txt"), "spot");
+        File.WriteAllText(Path.Combine(src, ".Trashes", "gone.txt"), "trash");
+        File.WriteAllText(Path.Combine(src, ".fseventsd", "gone.txt"), "fs");
+        File.WriteAllText(Path.Combine(src, ".TemporaryItems", "gone.txt"), "tmp");
+        File.WriteAllText(Path.Combine(src, ".AppleDouble", "gone.txt"), "double");
+        File.WriteAllText(Path.Combine(bundle, "band0"), "band");
+        if (!OperatingSystem.IsWindows())
+            File.WriteAllText(Path.Combine(src, "thumbs.DB"), "thumb2");
+
+        var sourceBytes = File.ReadAllBytes(file1);
+        var sourceMtime = File.GetLastWriteTimeUtc(file1);
+        var engine = new CopyEngine();
+        var cfg = new CopyConfiguration(src, dst, workers: 4, bufferMB: 1, resume: true, includeJunk: false, excludeSparsebundle: true);
+
+        var snap1 = engine.Run(cfg);
+        Assert.Equal(0, snap1.FilesFailed);
+        Assert.Equal(3, snap1.FilesCopied);
+        Assert.Equal(0, snap1.FilesSkipped);
+        Assert.Equal(data1, File.ReadAllBytes(Path.Combine(dst, "file1.bin")));
+        Assert.Equal(data2, File.ReadAllBytes(Path.Combine(dst, "sub", "file2.bin")));
+        Assert.Equal("keep", File.ReadAllText(Path.Combine(dst, ".keep")));
+        Assert.Equal(sourceBytes, File.ReadAllBytes(file1));
+        Assert.Equal(Unix(sourceMtime), Unix(File.GetLastWriteTimeUtc(file1)));
+        Assert.InRange(Math.Abs(Unix(File.GetLastWriteTimeUtc(Path.Combine(dst, "file1.bin"))) - Unix(mtime)), 0, 2);
+        Assert.False(File.Exists(Path.Combine(dst, ".DS_Store")));
+        Assert.False(File.Exists(Path.Combine(dst, "._file1.bin")));
+        Assert.False(File.Exists(Path.Combine(dst, "Thumbs.db")));
+        Assert.False(File.Exists(Path.Combine(dst, "desktop.ini")));
+        Assert.False(File.Exists(Path.Combine(dst, ".VolumeIcon.icns")));
+        Assert.False(Directory.Exists(Path.Combine(dst, "$RECYCLE.BIN")));
+        Assert.False(Directory.Exists(Path.Combine(dst, "System Volume Information")));
+        Assert.False(Directory.Exists(Path.Combine(dst, ".Spotlight-V100")));
+        Assert.False(Directory.Exists(Path.Combine(dst, ".Trashes")));
+        Assert.False(Directory.Exists(Path.Combine(dst, ".fseventsd")));
+        Assert.False(Directory.Exists(Path.Combine(dst, ".TemporaryItems")));
+        Assert.False(Directory.Exists(Path.Combine(dst, ".AppleDouble")));
+        Assert.False(Directory.Exists(Path.Combine(dst, "Backup.sparsebundle")));
+        Assert.Empty(TempFiles(dst));
+
+        var snap2 = engine.Run(cfg);
+        Assert.Equal(0, snap2.FilesCopied);
+        Assert.Equal(3, snap2.FilesSkipped);
+        Assert.Equal(0, snap2.FilesFailed);
+
+        File.SetLastWriteTimeUtc(Path.Combine(dst, "file1.bin"), mtime.AddSeconds(5));
+        var snapLate = engine.Run(cfg);
+        Assert.Equal(1, snapLate.FilesCopied);
+        Assert.Equal(2, snapLate.FilesSkipped);
+
+        File.SetLastWriteTimeUtc(Path.Combine(dst, "file1.bin"), mtime.AddSeconds(2));
+        var snapClose = engine.Run(cfg);
+        Assert.Equal(0, snapClose.FilesCopied);
+        Assert.Equal(3, snapClose.FilesSkipped);
+
+        var bigger = new byte[data1.Length + 10];
+        Array.Fill(bigger, (byte)0x43);
+        File.WriteAllBytes(file1, bigger);
+        File.SetLastWriteTimeUtc(file1, mtime);
+        var snapSize = engine.Run(cfg);
+        Assert.Equal(1, snapSize.FilesCopied);
+        Assert.Equal(bigger, File.ReadAllBytes(Path.Combine(dst, "file1.bin")));
+
+        var cfgBundle = new CopyConfiguration(src, dst, workers: 4, bufferMB: 1, resume: true, includeJunk: false, excludeSparsebundle: false);
+        var snap3 = engine.Run(cfgBundle);
+        Assert.Equal(1, snap3.FilesCopied);
+        Assert.Equal(3, snap3.FilesSkipped);
+        Assert.Equal("band", File.ReadAllText(Path.Combine(dst, "Backup.sparsebundle", "band0")));
+        Assert.Empty(TempFiles(dst));
+    }
+
+    [Fact]
+    public void DryRunWritesNothing()
+    {
+        var src = Path.Combine(_root, "src");
+        var dst = Path.Combine(_root, "dst");
+        Directory.CreateDirectory(src);
+        File.WriteAllBytes(Path.Combine(src, "a.bin"), new byte[1024]);
+        File.WriteAllText(Path.Combine(src, ".DS_Store"), "no");
+        var engine = new CopyEngine();
+
+        var dry = engine.Run(new CopyConfiguration(src, dst, workers: 2, bufferMB: 1, resume: true, dryRun: true));
+        Assert.Equal(1, dry.FilesCopied);
+        Assert.Equal(0, dry.FilesSkipped);
+        Assert.False(Directory.Exists(dst));
+
+        var real = engine.Run(new CopyConfiguration(src, dst, workers: 2, bufferMB: 1, resume: true));
+        Assert.Equal(1, real.FilesCopied);
+        var before = File.ReadAllBytes(Path.Combine(dst, "a.bin"));
+
+        var again = engine.Run(new CopyConfiguration(src, dst, workers: 2, bufferMB: 1, resume: true, dryRun: true));
+        Assert.Equal(0, again.FilesCopied);
+        Assert.Equal(1, again.FilesSkipped);
+        Assert.Equal(before, File.ReadAllBytes(Path.Combine(dst, "a.bin")));
+        Assert.Empty(TempFiles(dst));
+    }
+
+    [Fact]
+    public async Task CancelLeavesTempFileAndDoesNotPublishDestination()
+    {
+        var src = Path.Combine(_root, "src");
+        var dst = Path.Combine(_root, "dst");
+        Directory.CreateDirectory(src);
+        var payload = new byte[64 * 1024];
+        new Random(7).NextBytes(payload);
+        File.WriteAllBytes(Path.Combine(src, "big.bin"), payload);
+
+        var engine = new CopyEngine();
+        var seen = new ManualResetEventSlim(false);
+        var release = new ManualResetEventSlim(false);
+        engine.OnTempFileCreated = _ =>
+        {
+            seen.Set();
+            release.Wait(TimeSpan.FromSeconds(10));
+        };
+
+        var task = Task.Run(() => engine.Run(new CopyConfiguration(src, dst, workers: 1, bufferMB: 1, resume: false)));
+        var arrived = seen.Wait(TimeSpan.FromSeconds(10));
+        if (arrived)
+            engine.Cancel();
+        release.Set();
+        var snap = await task;
+
+        Assert.True(arrived);
+        Assert.True(snap.WasCancelled);
+        Assert.True(snap.IsFinished);
+        Assert.Equal(0, snap.FilesCopied);
+        Assert.Equal(0, snap.FilesFailed);
+        Assert.False(File.Exists(Path.Combine(dst, "big.bin")));
+        Assert.Single(TempFiles(dst));
+    }
+
+    [Fact]
+    public void WorkersCopyInParallel()
+    {
+        var src = Path.Combine(_root, "src");
+        var dst = Path.Combine(_root, "dst");
+        Directory.CreateDirectory(src);
+        for (var i = 0; i < 8; i++)
+            File.WriteAllText(Path.Combine(src, $"f{i}.txt"), new string('x', 64));
+
+        var current = 0;
+        var max = 0;
+        var gate = new ManualResetEventSlim(false);
+        var engine = new CopyEngine();
+        engine.OnTempFileCreated = _ =>
+        {
+            var now = Interlocked.Increment(ref current);
+            int observed;
+            do
+            {
+                observed = Volatile.Read(ref max);
+                if (now <= observed)
+                    break;
+            }
+            while (Interlocked.CompareExchange(ref max, now, observed) != observed);
+
+            if (Volatile.Read(ref max) >= 2)
+                gate.Set();
+            gate.Wait(TimeSpan.FromSeconds(5));
+            Interlocked.Decrement(ref current);
+        };
+
+        var snap = engine.Run(new CopyConfiguration(src, dst, workers: 4, bufferMB: 1, resume: false));
+        Assert.True(max >= 2, $"max concurrency was {max}");
+        Assert.Equal(8, snap.FilesCopied);
+        Assert.Equal(0, snap.FilesFailed);
+        Assert.Empty(TempFiles(dst));
+    }
+
+    [Fact]
+    public void RejectsDestinationInsideSource()
+    {
+        var src = Path.Combine(_root, "src");
+        Directory.CreateDirectory(src);
+        File.WriteAllText(Path.Combine(src, "a.txt"), "a");
+        var nested = Path.Combine(src, "nested");
+        var engine = new CopyEngine();
+
+        Assert.Throws<DestinationInsideSourceException>(() =>
+            engine.Run(new CopyConfiguration(src, nested, workers: 1, bufferMB: 1)));
+        Assert.Throws<DestinationInsideSourceException>(() =>
+            engine.Run(new CopyConfiguration(src + Path.DirectorySeparatorChar, src, workers: 1, bufferMB: 1)));
+        Assert.False(Directory.Exists(nested));
+    }
+
+    [Fact]
+    public void AllowsSiblingWhoseNameStartsWithTheSourceName()
+    {
+        var src = Path.Combine(_root, "src");
+        var src2 = Path.Combine(_root, "src2");
+        Directory.CreateDirectory(src);
+        File.WriteAllText(Path.Combine(src, "a.txt"), "z");
+        var snap = new CopyEngine().Run(new CopyConfiguration(src, src2, workers: 2, bufferMB: 1));
+        Assert.Equal(1, snap.FilesCopied);
+        Assert.Equal("z", File.ReadAllText(Path.Combine(src2, "a.txt")));
+    }
+
+    [Fact]
+    public void RejectsDestinationInsideSourceViaSymlink()
+    {
+        var real = Path.Combine(_root, "real");
+        Directory.CreateDirectory(real);
+        File.WriteAllText(Path.Combine(real, "a.txt"), "a");
+        var link = Path.Combine(_root, "link");
+        Directory.CreateSymbolicLink(link, real);
+
+        Assert.Throws<DestinationInsideSourceException>(() =>
+            new CopyEngine().Run(new CopyConfiguration(real, Path.Combine(link, "out"), workers: 1, bufferMB: 1)));
+        Assert.False(Directory.Exists(Path.Combine(real, "out")));
+    }
+
+    [Fact]
+    public void MissingSourceThrowsAndWritesNothing()
+    {
+        var dst = Path.Combine(_root, "dst");
+        Assert.Throws<SourceNotFoundException>(() =>
+            new CopyEngine().Run(new CopyConfiguration(Path.Combine(_root, "missing"), dst, workers: 1, bufferMB: 1)));
+        Assert.False(Directory.Exists(dst));
+    }
+
+    [Fact]
+    public void SymbolicLinksAreNotCopied()
+    {
+        var src = Path.Combine(_root, "src");
+        var dst = Path.Combine(_root, "dst");
+        var dir = Path.Combine(src, "dir");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(src, "file.txt"), "real");
+        File.WriteAllText(Path.Combine(dir, "inside.txt"), "inside");
+        File.CreateSymbolicLink(Path.Combine(src, "link.txt"), "file.txt");
+        Directory.CreateSymbolicLink(Path.Combine(src, "linkdir"), "dir");
+
+        var snap = new CopyEngine().Run(new CopyConfiguration(src, dst, workers: 2, bufferMB: 1, resume: false));
+        Assert.Equal(2, snap.FilesCopied);
+        Assert.Equal(0, snap.FilesFailed);
+        Assert.Equal("real", File.ReadAllText(Path.Combine(dst, "file.txt")));
+        Assert.Equal("inside", File.ReadAllText(Path.Combine(dst, "dir", "inside.txt")));
+        Assert.False(File.Exists(Path.Combine(dst, "link.txt")));
+        Assert.False(Directory.Exists(Path.Combine(dst, "linkdir")));
+    }
+
+    [Fact]
+    public void LongPathIsCopied()
+    {
+        var src = Path.Combine(_root, "src");
+        var dst = Path.Combine(_root, "dst");
+        var dir = src;
+        var part = new string('n', 40);
+        for (var i = 0; i < 6; i++)
+            dir = Path.Combine(dir, part + i);
+        Directory.CreateDirectory(ExtendedPathProbe.ForIo(dir));
+        var file = Path.Combine(dir, "f.txt");
+        Assert.True(file.Length > 260, $"path length was {file.Length}");
+        File.WriteAllText(ExtendedPathProbe.ForIo(file), "long");
+
+        var snap = new CopyEngine().Run(new CopyConfiguration(src, dst, workers: 2, bufferMB: 1, resume: false));
+        Assert.Equal(1, snap.FilesCopied);
+        Assert.Equal(0, snap.FilesFailed);
+        var copied = Path.Combine(dst, Path.GetRelativePath(src, file));
+        Assert.True(copied.Length > 260);
+        Assert.Equal("long", File.ReadAllText(ExtendedPathProbe.ForIo(copied)));
+    }
+
+    [Fact]
+    public void IncludeJunkCopiesOtherwiseExcludedNames()
+    {
+        var src = Path.Combine(_root, "src");
+        var dst = Path.Combine(_root, "dst");
+        Directory.CreateDirectory(src);
+        File.WriteAllText(Path.Combine(src, ".DS_Store"), "store");
+        File.WriteAllText(Path.Combine(src, "Thumbs.db"), "thumb");
+        var snap = new CopyEngine().Run(new CopyConfiguration(src, dst, workers: 2, bufferMB: 1, includeJunk: true, resume: false));
+        Assert.Equal(2, snap.FilesCopied);
+        Assert.Equal("store", File.ReadAllText(Path.Combine(dst, ".DS_Store")));
+        Assert.Equal("thumb", File.ReadAllText(Path.Combine(dst, "Thumbs.db")));
+    }
+
+    [Fact]
+    public async Task FifoIsNotCopiedAndDoesNotHang()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        var src = Path.Combine(_root, "src");
+        var dst = Path.Combine(_root, "dst");
+        Directory.CreateDirectory(src);
+        File.WriteAllText(Path.Combine(src, "a.txt"), "hi");
+        var fifo = Path.Combine(src, "pipe");
+        using var mk = Process.Start(new ProcessStartInfo("mkfifo", fifo) { RedirectStandardError = true });
+        Assert.NotNull(mk);
+        Assert.True(mk!.WaitForExit(5000));
+        Assert.Equal(0, mk.ExitCode);
+
+        var engine = new CopyEngine();
+        var task = Task.Run(() => engine.Run(new CopyConfiguration(src, dst, workers: 2, bufferMB: 1, resume: false)));
+        var finished = await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(15))) == task;
+        if (!finished)
+        {
+            engine.Cancel();
+            throw new TimeoutException("copy hung while a fifo was in the source");
+        }
+
+        var snap = await task;
+        Assert.Equal(1, snap.FilesCopied);
+        Assert.Equal(0, snap.FilesFailed);
+        Assert.Equal("hi", File.ReadAllText(Path.Combine(dst, "a.txt")));
+        Assert.False(File.Exists(Path.Combine(dst, "pipe")));
+    }
+
+    [Fact]
+    public void ConfigurationClampsWorkersBufferAndRetries()
+    {
+        var cfg = new CopyConfiguration(_root, _root, workers: 100, bufferMB: 0, retries: 99);
+        Assert.Equal(32, cfg.Workers);
+        Assert.Equal(1, cfg.BufferMB);
+        Assert.Equal(10, cfg.Retries);
+        Assert.Equal(1 * 1024 * 1024, cfg.BufferBytes);
+    }
+
+    [Fact]
+    public void FinalProgressCallbackIsFinished()
+    {
+        var src = Path.Combine(_root, "src");
+        var dst = Path.Combine(_root, "dst");
+        Directory.CreateDirectory(src);
+        File.WriteAllText(Path.Combine(src, "a.txt"), "a");
+        CopyProgressSnapshot? last = null;
+        var snap = new CopyEngine().Run(
+            new CopyConfiguration(src, dst, workers: 2, bufferMB: 1, resume: false),
+            s => last = s);
+        Assert.NotNull(last);
+        Assert.True(last!.IsFinished);
+        Assert.Equal(snap.FilesCopied, last.FilesCopied);
+        Assert.Equal(1, snap.FilesCopied);
+    }
+
+    private static long Unix(DateTime utc) => new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc)).ToUnixTimeSeconds();
+
+    private static List<string> TempFiles(string root) =>
+        Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+            .Where(p => p.EndsWith(".turbocopy.tmp", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+}
+
+/// <summary>
+/// Reaches the same extended-path helper the engine uses, so the test can create a source the process can open.
+/// </summary>
+file static class ExtendedPathProbe
+{
+    public static string ForIo(string path) => ExtendedPath.ForIo(path);
+}

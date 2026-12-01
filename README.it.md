@@ -26,6 +26,7 @@ Il Finder copia un file alla volta e prima conta tutto, quindi copiare migliaia 
 
 - Un Mac con **macOS 14** o successivo (provato su macOS 26, Apple Silicon).
 - **Xcode** o i Command Line Tools (Swift 5.9 o successivo), per compilarla.
+- Windows 10/11: vedi [Windows](#windows).
 
 ## Installazione
 
@@ -59,6 +60,44 @@ Il limite resta il collegamento e i dischi: TurboCopy non va più veloce del Wi-
 - I file nella destinazione con lo stesso nome ma dimensione o data diversa vengono **sovrascritti**.
 - La destinazione non può stare dentro la sorgente.
 - L'app è firmata in locale, non autenticata da Apple: funziona sul Mac che l'ha compilata.
+
+## Windows
+
+La versione Windows è un'app C# / .NET 8 con WPF, nella cartella [`windows/`](windows/). Copia come sul Mac: parte subito, copia più file in parallelo, scrive ogni file su `.turbocopy.tmp` e lo rinomina solo a trasferimento completo, e può riprendere. I link simbolici non vengono copiati. La finestra è in italiano se Windows è in italiano, altrimenti in inglese.
+
+### Requisiti
+
+- **Windows 10** versione 1809 o successiva, oppure **Windows 11**, a 64 bit (x64 o ARM64).
+- Per eseguire una build pubblicata non serve il runtime .NET: l'exe è autonomo.
+- Per compilarla serve il **.NET 8 SDK**.
+
+### Download
+
+Gli exe sono gli artifact del workflow GitHub Actions **Windows**: `TurboCopy-win-x64` e `TurboCopy-win-arm64`. La build non è firmata.
+
+### SmartScreen
+
+Windows SmartScreen, o il browser, può avvisare che l'editore è sconosciuto perché l'exe non è firmato. È previsto. Se ti fidi di questa fonte, scegli **Ulteriori informazioni** e poi **Esegui comunque**.
+
+### Compilare dai sorgenti
+
+Dalla radice del repository, su Windows:
+
+```bash
+dotnet test windows/TurboCopy.sln
+dotnet publish windows/TurboCopy.App/TurboCopy.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
+```
+
+L'exe è `windows/TurboCopy.App/bin/Release/net8.0-windows10.0.17763.0/win-x64/publish/TurboCopy.exe`. Per ARM64 usa `-r win-arm64`. Su Linux lo stesso `dotnet test` esegue i test del Core; per ottenere l'exe Windows serve un runtime identifier Windows, come sopra.
+
+### Limiti
+
+- Come sul Mac: niente flussi di dati alternativi, ACL o link simbolici. Serve a spostare dati, non a fare un backup di sistema.
+- Un file in destinazione con lo stesso nome ma dimensione o data diversa viene sovrascritto.
+- La destinazione non può stare dentro la sorgente.
+- I percorsi più lunghi di 260 caratteri sono supportati.
+- Di default vengono saltati `.DS_Store`, `._*`, `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems`, `.AppleDouble`, `.AppleDB`, `.VolumeIcon.icns`, e anche `Thumbs.db`, `desktop.ini`, `$RECYCLE.BIN` e `System Volume Information`. I pacchetti `.sparsebundle` si possono escludere.
+- L'exe non è firmato: SmartScreen avvisa.
 
 ## Privacy
 

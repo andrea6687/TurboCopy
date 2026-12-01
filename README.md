@@ -28,6 +28,7 @@ The interface is in Italian.
 
 - A Mac with **macOS 14** or later (tested on macOS 26, Apple Silicon).
 - **Xcode** or the Command Line Tools (Swift 5.9 or later), to build it.
+- Windows 10/11: see [Windows](#windows).
 
 ## Install
 
@@ -61,6 +62,44 @@ The real limit is still the link and the disks: TurboCopy cannot go faster than 
 - Files at the destination with the same name and a different size or date are **overwritten**.
 - The destination can't be inside the source.
 - The app is signed locally, not notarized: it runs on the Mac that built it.
+
+## Windows
+
+The Windows app is C# / .NET 8 and WPF, in [`windows/`](windows/). It follows the Mac copy engine: it starts immediately, copies several files at once, writes each file to `.turbocopy.tmp` and renames it only when the file is complete, and it can resume. Symbolic links are not copied. The window is in Italian when Windows is set to Italian, and in English otherwise.
+
+### Requirements
+
+- **Windows 10 version 1809** or later, or **Windows 11**, 64-bit (x64 or ARM64).
+- A published build does not need a separate .NET install: the exe is self-contained.
+- Building from source needs the **.NET 8 SDK**.
+
+### Download
+
+The exes are the artifacts of the GitHub Actions workflow **Windows**: `TurboCopy-win-x64` and `TurboCopy-win-arm64`. The build is not code-signed.
+
+### SmartScreen
+
+Windows SmartScreen, or the browser, can warn that the publisher is unknown because the exe is not signed. That is expected. If you trust this source, choose **More info** and then **Run anyway**.
+
+### Build from source
+
+From the repository root, on Windows:
+
+```bash
+dotnet test windows/TurboCopy.sln
+dotnet publish windows/TurboCopy.App/TurboCopy.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
+```
+
+The exe is `windows/TurboCopy.App/bin/Release/net8.0-windows10.0.17763.0/win-x64/publish/TurboCopy.exe`. For ARM64 use `-r win-arm64`. On Linux the same `dotnet test` runs the Core tests; publishing the Windows exe needs a Windows runtime identifier, as above.
+
+### Limitations
+
+- Same data limits as on Mac: no alternate data streams, ACLs or symbolic links. It is for bulk data, not a system backup.
+- A file at the destination with the same name and a different size or date is overwritten.
+- The destination cannot be inside the source.
+- Paths longer than 260 characters are supported.
+- Skipped by default: `.DS_Store`, `._*`, `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems`, `.AppleDouble`, `.AppleDB`, `.VolumeIcon.icns`, plus `Thumbs.db`, `desktop.ini`, `$RECYCLE.BIN` and `System Volume Information`. `.sparsebundle` packages can be excluded.
+- The exe is not signed, so SmartScreen warns.
 
 ## Privacy
 
