@@ -192,6 +192,18 @@ private final class EngineState: @unchecked Sendable {
     }
 }
 
+struct POSIXIO: Sendable {
+    let read: @Sendable (Int32, UnsafeMutableRawPointer, Int) -> Int
+    let write: @Sendable (Int32, UnsafeRawPointer, Int) -> Int
+    let close: @Sendable (Int32) -> Int32
+
+    static let system = POSIXIO(
+        read: { Darwin.read($0, $1, $2) },
+        write: { Darwin.write($0, $1, $2) },
+        close: { Darwin.close($0) }
+    )
+}
+
 public final class CopyEngine: @unchecked Sendable {
     private static let tmpSuffix = ".turbocopy.tmp"
     private static let mtimeToleranceSec = 2
@@ -209,9 +221,16 @@ public final class CopyEngine: @unchecked Sendable {
         EIO, EAGAIN, ETIMEDOUT, ECONNRESET, EHOSTUNREACH, ENETUNREACH, EPIPE
     ]
 
+    private let posixIO: POSIXIO
     private var activeState: EngineState?
 
-    public init() {}
+    public convenience init() {
+        self.init(posixIO: .system)
+    }
+
+    init(posixIO: POSIXIO) {
+        self.posixIO = posixIO
+    }
 
     public func cancel() {
         activeState?.setCancelled()
@@ -471,14 +490,15 @@ public final class CopyEngine: @unchecked Sendable {
 
         while true {
             if state.isCancelled() {
-                close(fdOut)
+                _ = posixIO.close(fdOut)
                 unlink(tmpDst)
                 if copiedThisAttempt > 0 { state.addLiveBytes(-copiedThisAttempt) }
                 return .cancelled
             }
 
-            let nRead = read(fdIn, buffer, bufSize)
+            let nRead = posixIO.read(fdIn, UnsafeMutableRawPointer(buffer), bufSize)
             if nRead < 0 {
+                if errno == EINTR { continue }
                 failErrno = errno
                 failMsg = String(cString: strerror(failErrno))
                 failed = true
@@ -490,10 +510,25 @@ public final class CopyEngine: @unchecked Sendable {
 
             var offset = 0
             while offset < nRead {
-                let nWritten = write(fdOut, buffer.advanced(by: offset), nRead - offset)
-                if nWritten <= 0 {
+                let nWritten = posixIO.write(fdOut, UnsafeRawPointer(buffer.advanced(by: offset)), nRead - offset)
+                if nWritten < 0 {
+                    if errno == EINTR {
+                        if state.isCancelled() {
+                            _ = posixIO.close(fdOut)
+                            unlink(tmpDst)
+                            if copiedThisAttempt > 0 { state.addLiveBytes(-copiedThisAttempt) }
+                            return .cancelled
+                        }
+                        continue
+                    }
                     failErrno = errno != 0 ? errno : EIO
                     failMsg = String(cString: strerror(failErrno))
+                    failed = true
+                    break
+                }
+                if nWritten == 0 {
+                    failErrno = EIO
+                    failMsg = String(cString: strerror(EIO))
                     failed = true
                     break
                 }
@@ -505,7 +540,12 @@ public final class CopyEngine: @unchecked Sendable {
             state.addLiveBytes(Int64(nRead))
         }
 
-        close(fdOut)
+        let closeResult = posixIO.close(fdOut)
+        if !failed && closeResult != 0 {
+            failErrno = errno != 0 ? errno : EIO
+            failMsg = String(cString: strerror(failErrno))
+            failed = true
+        }
 
         if failed {
             unlink(tmpDst)

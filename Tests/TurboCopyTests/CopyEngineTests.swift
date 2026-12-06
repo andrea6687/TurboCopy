@@ -1,4 +1,5 @@
 import XCTest
+import Darwin
 @testable import TurboCopyCore
 
 final class CopyEngineTests: XCTestCase {
@@ -79,5 +80,99 @@ final class CopyEngineTests: XCTestCase {
             destinationPath: src.appendingPathComponent("nested").path
         )
         XCTAssertThrowsError(try CopyEngine().run(config: cfg))
+    }
+
+    func testRetriesReadAndWriteOnEINTR() throws {
+        let src = tempDir.appendingPathComponent("src")
+        let dst = tempDir.appendingPathComponent("dst")
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+
+        let payload = Data((0..<(128 * 1024)).map { UInt8($0 & 0xFF) })
+        try payload.write(to: src.appendingPathComponent("sample.bin"))
+
+        final class Counters: @unchecked Sendable {
+            let lock = NSLock()
+            var readInjected = false
+            var writeInjected = false
+        }
+        let counters = Counters()
+
+        let io = POSIXIO(
+            read: { fd, buf, count in
+                let shouldInterrupt = counters.lock.withLock { () -> Bool in
+                    if !counters.readInjected {
+                        counters.readInjected = true
+                        return true
+                    }
+                    return false
+                }
+                if shouldInterrupt {
+                    errno = EINTR
+                    return -1
+                }
+                return Darwin.read(fd, buf, count)
+            },
+            write: { fd, buf, count in
+                let shouldInterrupt = counters.lock.withLock { () -> Bool in
+                    if !counters.writeInjected {
+                        counters.writeInjected = true
+                        return true
+                    }
+                    return false
+                }
+                if shouldInterrupt {
+                    errno = EINTR
+                    return -1
+                }
+                return Darwin.write(fd, buf, count)
+            },
+            close: { Darwin.close($0) }
+        )
+
+        let cfg = CopyConfiguration(
+            sourcePath: src.path,
+            destinationPath: dst.path,
+            workers: 1,
+            bufferMB: 1,
+            retries: 0
+        )
+        let snap = try CopyEngine(posixIO: io).run(config: cfg)
+        XCTAssertTrue(counters.readInjected)
+        XCTAssertTrue(counters.writeInjected)
+        XCTAssertEqual(snap.filesCopied, 1)
+        XCTAssertEqual(snap.filesFailed, 0)
+        XCTAssertEqual(try Data(contentsOf: dst.appendingPathComponent("sample.bin")), payload)
+    }
+
+    func testFailsAndDoesNotPublishWhenCloseFails() throws {
+        let src = tempDir.appendingPathComponent("src")
+        let dst = tempDir.appendingPathComponent("dst")
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+
+        try Data("important data".utf8).write(to: src.appendingPathComponent("doc.txt"))
+
+        let io = POSIXIO(
+            read: { Darwin.read($0, $1, $2) },
+            write: { Darwin.write($0, $1, $2) },
+            close: { fd in
+                _ = Darwin.close(fd)
+                errno = ENOSPC
+                return -1
+            }
+        )
+
+        let cfg = CopyConfiguration(
+            sourcePath: src.path,
+            destinationPath: dst.path,
+            workers: 1,
+            bufferMB: 1,
+            retries: 0
+        )
+        let snap = try CopyEngine(posixIO: io).run(config: cfg)
+        XCTAssertEqual(snap.filesCopied, 0)
+        XCTAssertEqual(snap.filesFailed, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dst.appendingPathComponent("doc.txt").path))
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: dst.path)
+        XCTAssertTrue(remaining.isEmpty, "Temp files should be cleaned up on close failure, found: \(remaining)")
     }
 }
