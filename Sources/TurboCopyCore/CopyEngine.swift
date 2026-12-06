@@ -231,7 +231,9 @@ public final class CopyEngine: @unchecked Sendable {
             throw CopyEngineError.sourceNotFound(srcRoot)
         }
 
-        if dstRoot == srcRoot || dstRoot.hasPrefix(srcRoot.hasSuffix("/") ? srcRoot : srcRoot + "/") {
+        let resolvedSrc = Self.canonicalPath(srcRoot)
+        let resolvedDst = Self.canonicalPath(dstRoot)
+        if resolvedDst == resolvedSrc || resolvedDst.hasPrefix(resolvedSrc.hasSuffix("/") ? resolvedSrc : resolvedSrc + "/") {
             throw CopyEngineError.destinationInsideSource
         }
 
@@ -283,6 +285,22 @@ public final class CopyEngine: @unchecked Sendable {
         let finalSnap = state.snapshot(elapsed: totalElapsed, instBps: 0)
         onProgress?(finalSnap)
         return finalSnap
+    }
+
+    private static func canonicalPath(_ path: String) -> String {
+        var url = URL(fileURLWithPath: path).standardizedFileURL
+        var missingComponents: [String] = []
+        while !FileManager.default.fileExists(atPath: url.path) {
+            let parent = url.deletingLastPathComponent()
+            if parent.path == url.path { break }
+            missingComponents.append(url.lastPathComponent)
+            url = parent
+        }
+        var resolved = url.resolvingSymlinksInPath().standardizedFileURL
+        for component in missingComponents.reversed() {
+            resolved.appendPathComponent(component)
+        }
+        return resolved.standardizedFileURL.path
     }
 
     private func isJunk(_ name: String, includeJunk: Bool) -> Bool {

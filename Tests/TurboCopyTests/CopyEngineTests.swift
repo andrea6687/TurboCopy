@@ -80,4 +80,54 @@ final class CopyEngineTests: XCTestCase {
         )
         XCTAssertThrowsError(try CopyEngine().run(config: cfg))
     }
+
+    func testRejectDestinationInsideSourceViaSymlink() throws {
+        let src = tempDir.appendingPathComponent("src")
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: src.appendingPathComponent("file.txt"))
+
+        let linkToSrc = tempDir.appendingPathComponent("link_to_src")
+        try FileManager.default.createSymbolicLink(at: linkToSrc, withDestinationURL: src)
+
+        let sameViaSymlink = CopyConfiguration(
+            sourcePath: src.path,
+            destinationPath: linkToSrc.path
+        )
+        XCTAssertThrowsError(try CopyEngine().run(config: sameViaSymlink)) { error in
+            guard case CopyEngineError.destinationInsideSource = error else {
+                return XCTFail("Expected destinationInsideSource, got \(error)")
+            }
+        }
+
+        let nestedViaSymlink = CopyConfiguration(
+            sourcePath: src.path,
+            destinationPath: linkToSrc.appendingPathComponent("nested/deep").path
+        )
+        XCTAssertThrowsError(try CopyEngine().run(config: nestedViaSymlink)) { error in
+            guard case CopyEngineError.destinationInsideSource = error else {
+                return XCTFail("Expected destinationInsideSource, got \(error)")
+            }
+        }
+
+        let srcViaSymlink = CopyConfiguration(
+            sourcePath: linkToSrc.path,
+            destinationPath: src.appendingPathComponent("nested").path
+        )
+        XCTAssertThrowsError(try CopyEngine().run(config: srcViaSymlink)) { error in
+            guard case CopyEngineError.destinationInsideSource = error else {
+                return XCTFail("Expected destinationInsideSource, got \(error)")
+            }
+        }
+
+        let sibling = tempDir.appendingPathComponent("src2")
+        let siblingCfg = CopyConfiguration(
+            sourcePath: src.path,
+            destinationPath: sibling.path,
+            workers: 2,
+            bufferMB: 1
+        )
+        let snap = try CopyEngine().run(config: siblingCfg)
+        XCTAssertEqual(snap.filesCopied, 1)
+        XCTAssertEqual(snap.filesFailed, 0)
+    }
 }
