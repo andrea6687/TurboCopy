@@ -80,4 +80,43 @@ final class CopyEngineTests: XCTestCase {
         )
         XCTAssertThrowsError(try CopyEngine().run(config: cfg))
     }
+
+    func testSkipsTurboCopyTempFiles() throws {
+        let src = tempDir.appendingPathComponent("src")
+        let dst = tempDir.appendingPathComponent("dst")
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+
+        let keepData = Data("real content".utf8)
+        let keepURL = src.appendingPathComponent("photo.jpg")
+        try keepData.write(to: keepURL)
+
+        let tidTempPath = CopyEngine.tempFilePath(for: keepURL.path, threadID: 4242)
+        let tidTempURL = URL(fileURLWithPath: tidTempPath)
+        try Data("partial tid".utf8).write(to: tidTempURL)
+
+        let bareTempURL = src.appendingPathComponent("legacy.bin.turbocopy.tmp")
+        try Data("partial bare".utf8).write(to: bareTempURL)
+
+        XCTAssertTrue(CopyEngine.isTempFileName(tidTempURL.lastPathComponent))
+        XCTAssertTrue(CopyEngine.isTempFileName(bareTempURL.lastPathComponent))
+        XCTAssertFalse(CopyEngine.isTempFileName("photo.jpg"))
+        XCTAssertFalse(CopyEngine.isTempFileName("photo.jpg.turbocopy.tmp.bak"))
+
+        for includeJunk in [false, true] {
+            let runDst = dst.appendingPathComponent(includeJunk ? "with-junk" : "default")
+            let cfg = CopyConfiguration(
+                sourcePath: src.path,
+                destinationPath: runDst.path,
+                workers: 2,
+                bufferMB: 1,
+                includeJunk: includeJunk
+            )
+            let snap = try CopyEngine().run(config: cfg)
+            XCTAssertEqual(snap.filesCopied, 1)
+            XCTAssertEqual(snap.filesFailed, 0)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: runDst.appendingPathComponent("photo.jpg").path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: runDst.appendingPathComponent(tidTempURL.lastPathComponent).path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: runDst.appendingPathComponent(bareTempURL.lastPathComponent).path))
+        }
+    }
 }

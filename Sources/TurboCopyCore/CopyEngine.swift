@@ -285,9 +285,25 @@ public final class CopyEngine: @unchecked Sendable {
         return finalSnap
     }
 
+    static func tempFilePath(for destinationPath: String, threadID: UInt32) -> String {
+        "\(destinationPath)\(tmpSuffix).\(threadID)"
+    }
+
+    static func isTempFileName(_ name: String) -> Bool {
+        if name.hasSuffix(tmpSuffix) {
+            return true
+        }
+        guard let range = name.range(of: "\(tmpSuffix).", options: .backwards) else {
+            return false
+        }
+        let tidSuffix = name[range.upperBound...]
+        return !tidSuffix.isEmpty && tidSuffix.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
     private func isJunk(_ name: String, includeJunk: Bool) -> Bool {
+        if Self.isTempFileName(name) { return true }
         if includeJunk { return false }
-        return Self.junkNames.contains(name) || name.hasPrefix("._") || name.hasSuffix(Self.tmpSuffix)
+        return Self.junkNames.contains(name) || name.hasPrefix("._")
     }
 
     private func walkDirectory(
@@ -448,7 +464,7 @@ public final class CopyEngine: @unchecked Sendable {
 
     private func copyFilePOSIX(item: CopyTaskItem, bufSize: Int, state: EngineState) -> CopyResult {
         let tid = pthread_mach_thread_np(pthread_self())
-        let tmpDst = "\(item.dst)\(Self.tmpSuffix).\(tid)"
+        let tmpDst = Self.tempFilePath(for: item.dst, threadID: tid)
 
         let fdIn = open(item.src, O_RDONLY)
         if fdIn < 0 {
