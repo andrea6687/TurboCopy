@@ -209,12 +209,14 @@ public final class CopyEngine: @unchecked Sendable {
         EIO, EAGAIN, ETIMEDOUT, ECONNRESET, EHOSTUNREACH, ENETUNREACH, EPIPE
     ]
 
+    private let stateLock = NSLock()
     private var activeState: EngineState?
 
     public init() {}
 
     public func cancel() {
-        activeState?.setCancelled()
+        let state = stateLock.withLock { activeState }
+        state?.setCancelled()
     }
 
     public func run(
@@ -236,7 +238,16 @@ public final class CopyEngine: @unchecked Sendable {
         }
 
         let state = EngineState()
-        self.activeState = state
+        stateLock.withLock {
+            self.activeState = state
+        }
+        defer {
+            stateLock.withLock {
+                if self.activeState === state {
+                    self.activeState = nil
+                }
+            }
+        }
         let startTime = Date()
         let bufSize = config.bufferMB * 1024 * 1024
 

@@ -80,4 +80,48 @@ final class CopyEngineTests: XCTestCase {
         )
         XCTAssertThrowsError(try CopyEngine().run(config: cfg))
     }
+
+    func testCancelDuringConcurrentRun() throws {
+        let src = tempDir.appendingPathComponent("src")
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+
+        let payload = Data(repeating: 0x55, count: 64 * 1024)
+        for i in 0..<20 {
+            try payload.write(to: src.appendingPathComponent("file_\(i).bin"))
+        }
+
+        let engine = CopyEngine()
+        let stopCancelling = NSLock()
+        var keepCancelling = true
+
+        let cancelDone = expectation(description: "canceller finishes")
+        DispatchQueue.global(qos: .utility).async {
+            while stopCancelling.withLock({ keepCancelling }) {
+                engine.cancel()
+                Thread.sleep(forTimeInterval: 0.0005)
+            }
+            cancelDone.fulfill()
+        }
+
+        for iter in 0..<8 {
+            let dst = tempDir.appendingPathComponent("dst_\(iter)")
+            let cfg = CopyConfiguration(
+                sourcePath: src.path,
+                destinationPath: dst.path,
+                workers: 4,
+                bufferMB: 1
+            )
+            let snap = try engine.run(config: cfg)
+            XCTAssertTrue(snap.isFinished)
+            XCTAssertEqual(snap.filesFailed, 0)
+            if let entries = try? FileManager.default.contentsOfDirectory(at: dst, includingPropertiesForKeys: nil) {
+                for entry in entries where !entry.lastPathComponent.contains(".turbocopy.tmp") {
+                    XCTAssertEqual(try Data(contentsOf: entry), payload)
+                }
+            }
+        }
+
+        stopCancelling.withLock { keepCancelling = false }
+        wait(for: [cancelDone], timeout: 5.0)
+    }
 }
