@@ -45,7 +45,7 @@ The script builds the app and installs it as `~/Applications/TurboCopy.app` (sig
 2. Pick a **Profilo** or set **Flussi paralleli** and **Buffer I/O** yourself.
 3. Turn on **Simulazione (Dry Run)** the first time to see what would be copied, then press **Avvia Copia**.
 
-- Stopping a copy is safe: half-written files stay as `.turbocopy.tmp` and are redone on the next run.
+- Stopping a copy is safe: pressing **Interrompi** deletes the in-progress `.turbocopy.tmp` file without touching the destination. Only if the app crashes or the network drops mid-transfer can a partial `.turbocopy.tmp` file remain, and the file is redone on the next run.
 - With **Riprendi** on, files with the same size and date at the destination are skipped; the others are overwritten.
 - **Esporta log errori** saves the list of files that could not be copied.
 

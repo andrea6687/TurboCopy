@@ -43,7 +43,7 @@ Lo script compila l'app e la installa come `~/Applications/TurboCopy.app` (firma
 2. Scegli un **Profilo** o imposta tu **Flussi paralleli** e **Buffer I/O**.
 3. La prima volta attiva **Simulazione (Dry Run)** per vedere cosa verrebbe copiato, poi premi **Avvia Copia**.
 
-- Fermare una copia è sicuro: i file a metà restano come `.turbocopy.tmp` e vengono rifatti al giro dopo.
+- Fermare una copia è sicuro: premendo **Interrompi** il file temporaneo `.turbocopy.tmp` in corso viene eliminato senza toccare la destinazione. Solo in caso di crash o caduta della rete può restare un `.turbocopy.tmp` incompleto, e il file viene rifatto al giro dopo.
 - Con **Riprendi** attivo, i file con stessa dimensione e data nella destinazione vengono saltati; gli altri vengono sovrascritti.
 - **Esporta log errori** salva l'elenco dei file che non è riuscita a copiare.
 
@@ -63,6 +63,17 @@ Il limite resta il collegamento e i dischi: TurboCopy non va più veloce del Wi-
 ## Privacy
 
 TurboCopy non raccoglie nulla e non invia nulla su internet. Legge e scrive solo le cartelle che scegli tu. Vedi [PRIVACY.md](PRIVACY.md).
+
+## Per chi sviluppa
+
+```bash
+swift build -c release
+swift test
+```
+
+- `Sources/TurboCopyCore`: motore di copia (`CopyEngine.swift`).
+- `Sources/TurboCopyApp`: app SwiftUI. `scripts/build_app.sh` crea il bundle e il suo `Info.plist`.
+- `Resources/AppIcon.icns` è l'icona; `assets/make_hero.swift` genera `assets/hero.png`.
 
 ## Licenza
 
