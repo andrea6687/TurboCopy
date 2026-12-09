@@ -15,6 +15,7 @@ TurboCopy is not affiliated with Apple or UGREEN. Time Capsule is a trademark of
 - **Starts immediately**: it copies while it is still exploring the folders, no blocking scan.
 - **Parallel streams** (2–32) and **I/O buffer** (1–32 MB), with ready-made profiles: **Wi-Fi Massima Banda**, **Wi-Fi Bilanciato**, **Cavo Gigabit / NAS**.
 - **Safe writes**: each file is written to a temporary `.turbocopy.tmp` file and renamed only when complete.
+- **Checked content**: the bytes read from the source are hashed with SHA-256, and the destination is read back after the write. If the digests differ, the file is not published, counts as failed, and is retried. This is on by default and can be turned off. Resume still skips by size and modification time (±2 seconds), not by hash.
 - **Resume**: run it again and files already copied (same size and date) are skipped.
 - **Clean copies**: `.DS_Store`, `._*`, `.Spotlight-V100`, `.Trashes`, `.fseventsd` are skipped by default; Time Machine `.sparsebundle` packages can be excluded.
 - **Dry run** to see what would be copied, **live speed chart**, and an **error log** you can export.
@@ -56,7 +57,7 @@ The script builds the app and installs it as `~/Applications/TurboCopy.app` (sig
 
 ## How it works
 
-`TurboCopyCore` walks the source on one thread and feeds a queue of files to a pool of workers. Each worker copies with plain POSIX `read`/`write` and a large buffer, without extended attributes, Finder info or Quick Look previews, then restores the modification date and renames the temporary file. Over SMB/AFP the per-file latency is what slows Finder down; many files in flight at once hide it.
+`TurboCopyCore` walks the source on one thread and feeds a queue of files to a pool of workers. Each worker copies with plain POSIX `read`/`write` and one large buffer reused for every file on that worker, without extended attributes, Finder info or Quick Look previews. With content check left on, it then reads the destination back and compares SHA-256 digests before restoring the modification date and renaming the temporary file. Over SMB/AFP the per-file latency is what slows Finder down; many files in flight at once hide it.
 
 The real limit is still the link and the disks: TurboCopy cannot go faster than your Wi-Fi, cable or the slowest disk.
 
@@ -69,7 +70,7 @@ The real limit is still the link and the disks: TurboCopy cannot go faster than 
 
 ## Windows
 
-The Windows app is C# / .NET 8 and WPF, in [`windows/`](windows/). It follows the Mac copy engine: it starts immediately, copies several files at once, writes each file to `.turbocopy.tmp` and renames it only when the file is complete, and it can resume. Symbolic links are not copied. The window is in Italian when Windows is set to Italian, and in English otherwise. Pressing **Stop** leaves `.turbocopy.tmp` in place and does not publish a destination file that looks complete; the file is redone on the next run.
+The Windows app is C# / .NET 8 and WPF, in [`windows/`](windows/). It follows the Mac copy engine: it starts immediately, copies several files at once, writes each file to `.turbocopy.tmp` and renames it only when the file is complete, checks SHA-256 the same way (on by default), and it can resume. Symbolic links are not copied. The window is in Italian when Windows is set to Italian, and in English otherwise. Pressing **Stop** leaves `.turbocopy.tmp` in place and does not publish a destination file that looks complete; the file is redone on the next run.
 
 ### Requirements
 

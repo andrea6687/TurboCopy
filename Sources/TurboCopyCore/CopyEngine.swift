@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Darwin
 
@@ -11,6 +12,7 @@ public struct CopyConfiguration: Sendable, Equatable {
     public var includeJunk: Bool
     public var excludeSparsebundle: Bool
     public var dryRun: Bool
+    public var verify: Bool
 
     public init(
         sourcePath: String,
@@ -21,7 +23,8 @@ public struct CopyConfiguration: Sendable, Equatable {
         resume: Bool = true,
         includeJunk: Bool = false,
         excludeSparsebundle: Bool = false,
-        dryRun: Bool = false
+        dryRun: Bool = false,
+        verify: Bool = true
     ) {
         self.sourcePath = sourcePath
         self.destinationPath = destinationPath
@@ -32,6 +35,7 @@ public struct CopyConfiguration: Sendable, Equatable {
         self.includeJunk = includeJunk
         self.excludeSparsebundle = excludeSparsebundle
         self.dryRun = dryRun
+        self.verify = verify
     }
 }
 
@@ -81,6 +85,49 @@ struct POSIXIO {
         write: { Darwin.write($0, $1, $2) },
         close: { Darwin.close($0) }
     )
+}
+
+private final class BufferPool: @unchecked Sendable {
+    private let lock = NSLock()
+    private var spare: [UnsafeMutablePointer<UInt8>] = []
+    private let capacity: Int
+    private let limit: Int
+
+    init(capacity: Int, limit: Int) {
+        self.capacity = capacity
+        self.limit = max(1, limit)
+    }
+
+    func borrow() -> UnsafeMutablePointer<UInt8> {
+        lock.lock()
+        if let buffer = spare.popLast() {
+            lock.unlock()
+            return buffer
+        }
+        lock.unlock()
+        return UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
+    }
+
+    func recycle(_ buffer: UnsafeMutablePointer<UInt8>) {
+        lock.lock()
+        if spare.count < limit {
+            spare.append(buffer)
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        buffer.deallocate()
+    }
+
+    func drain() {
+        lock.lock()
+        let leftover = spare
+        spare.removeAll()
+        lock.unlock()
+        for buffer in leftover {
+            buffer.deallocate()
+        }
+    }
 }
 
 private struct CopyTaskItem {
@@ -223,7 +270,14 @@ public final class CopyEngine: @unchecked Sendable {
 
     private let posixIO: POSIXIO
     private let stateLock = NSLock()
+    private let hookLock = NSLock()
     private var activeState: EngineState?
+    private var _beforeVerify: (@Sendable (String) -> Void)?
+
+    var beforeVerify: (@Sendable (String) -> Void)? {
+        get { hookLock.withLock { _beforeVerify } }
+        set { hookLock.withLock { _beforeVerify = newValue } }
+    }
 
     public convenience init() {
         self.init(posixIO: .system)
@@ -271,6 +325,8 @@ public final class CopyEngine: @unchecked Sendable {
         }
         let startTime = Date()
         let bufSize = config.bufferMB * 1024 * 1024
+        let buffers = BufferPool(capacity: bufSize, limit: config.workers)
+        defer { buffers.drain() }
 
         let semaphore = DispatchSemaphore(value: config.workers * 4)
         let workerQueue = OperationQueue()
@@ -304,7 +360,8 @@ public final class CopyEngine: @unchecked Sendable {
             state: state,
             semaphore: semaphore,
             workerQueue: workerQueue,
-            bufSize: bufSize
+            bufSize: bufSize,
+            buffers: buffers
         )
 
         workerQueue.waitUntilAllOperationsAreFinished()
@@ -402,7 +459,8 @@ public final class CopyEngine: @unchecked Sendable {
         state: EngineState,
         semaphore: DispatchSemaphore,
         workerQueue: OperationQueue,
-        bufSize: Int
+        bufSize: Int,
+        buffers: BufferPool
     ) {
         if state.isCancelled() { return }
 
@@ -468,7 +526,7 @@ public final class CopyEngine: @unchecked Sendable {
                 semaphore.wait()
                 workerQueue.addOperation {
                     defer { semaphore.signal() }
-                    self.execute(item: taskItem, config: config, state: state, bufSize: bufSize)
+                    self.execute(item: taskItem, config: config, state: state, bufSize: bufSize, buffers: buffers)
                 }
             }
         }
@@ -483,7 +541,8 @@ public final class CopyEngine: @unchecked Sendable {
                 state: state,
                 semaphore: semaphore,
                 workerQueue: workerQueue,
-                bufSize: bufSize
+                bufSize: bufSize,
+                buffers: buffers
             )
         }
     }
@@ -503,7 +562,8 @@ public final class CopyEngine: @unchecked Sendable {
         item: CopyTaskItem,
         config: CopyConfiguration,
         state: EngineState,
-        bufSize: Int
+        bufSize: Int,
+        buffers: BufferPool
     ) {
         if state.isCancelled() { return }
 
@@ -523,16 +583,22 @@ public final class CopyEngine: @unchecked Sendable {
         var lastMessage = "Errore sconosciuto"
         for attempt in 0...config.retries {
             if state.isCancelled() { return }
-            let result = copyFilePOSIX(item: item, bufSize: bufSize, state: state)
+            let result = copyFilePOSIX(
+                item: item,
+                bufSize: bufSize,
+                state: state,
+                verify: config.verify,
+                buffers: buffers
+            )
             switch result {
             case .success:
                 state.recordCopied(size: item.size)
                 return
             case .cancelled:
                 return
-            case .failure(let errNo, let msg):
+            case .failure(_, let msg, let transient):
                 lastMessage = msg
-                if Self.transientErrnos.contains(errNo) && attempt < config.retries {
+                if transient && attempt < config.retries {
                     let delay = min(pow(2.0, Double(attempt)), 8.0)
                     Thread.sleep(forTimeInterval: delay)
                     continue
@@ -547,26 +613,35 @@ public final class CopyEngine: @unchecked Sendable {
     private enum CopyResult {
         case success
         case cancelled
-        case failure(Int32, String)
+        case failure(Int32, String, Bool)
     }
 
-    private func copyFilePOSIX(item: CopyTaskItem, bufSize: Int, state: EngineState) -> CopyResult {
+    private func copyFilePOSIX(
+        item: CopyTaskItem,
+        bufSize: Int,
+        state: EngineState,
+        verify: Bool,
+        buffers: BufferPool
+    ) -> CopyResult {
         let tid = pthread_mach_thread_np(pthread_self())
         let tmpDst = Self.tempFilePath(for: item.dst, threadID: tid)
 
         let fdIn = open(item.src, O_RDONLY)
         if fdIn < 0 {
-            return .failure(errno, String(cString: strerror(errno)))
+            let err = errno
+            return .failure(err, String(cString: strerror(err)), Self.transientErrnos.contains(err))
         }
         defer { close(fdIn) }
 
         let fdOut = open(tmpDst, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
         if fdOut < 0 {
-            return .failure(errno, String(cString: strerror(errno)))
+            let err = errno
+            return .failure(err, String(cString: strerror(err)), Self.transientErrnos.contains(err))
         }
 
-        let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: bufSize)
-        defer { buffer.deallocate() }
+        let buffer = buffers.borrow()
+        defer { buffers.recycle(buffer) }
+        var sourceHasher = SHA256()
 
         var copiedThisAttempt: Int64 = 0
         var failed = false
@@ -623,6 +698,9 @@ public final class CopyEngine: @unchecked Sendable {
 
             copiedThisAttempt += Int64(nRead)
             state.addLiveBytes(Int64(nRead))
+            if verify {
+                sourceHasher.update(bufferPointer: UnsafeRawBufferPointer(start: UnsafeRawPointer(buffer), count: nRead))
+            }
         }
 
         let closeResult = posixIO.close(fdOut)
@@ -635,7 +713,18 @@ public final class CopyEngine: @unchecked Sendable {
         if failed {
             unlink(tmpDst)
             if copiedThisAttempt > 0 { state.addLiveBytes(-copiedThisAttempt) }
-            return .failure(failErrno, failMsg)
+            return .failure(failErrno, failMsg, Self.transientErrnos.contains(failErrno))
+        }
+
+        if verify, let rejected = rejectUnlessVerified(
+            tmpDst: tmpDst,
+            expected: sourceHasher.finalize(),
+            buffer: buffer,
+            bufSize: bufSize,
+            state: state,
+            copied: copiedThisAttempt
+        ) {
+            return rejected
         }
 
         var times = [
@@ -648,9 +737,72 @@ public final class CopyEngine: @unchecked Sendable {
             let err = errno
             unlink(tmpDst)
             if copiedThisAttempt > 0 { state.addLiveBytes(-copiedThisAttempt) }
-            return .failure(err, String(cString: strerror(err)))
+            return .failure(err, String(cString: strerror(err)), Self.transientErrnos.contains(err))
         }
 
         return .success
+    }
+
+    /// Nil when the bytes written to `tmpDst` match `expected`. A returned result already removed the temp file.
+    private func rejectUnlessVerified(
+        tmpDst: String,
+        expected: SHA256.Digest,
+        buffer: UnsafeMutablePointer<UInt8>,
+        bufSize: Int,
+        state: EngineState,
+        copied: Int64
+    ) -> CopyResult? {
+        if state.isCancelled() {
+            unlink(tmpDst)
+            if copied > 0 { state.addLiveBytes(-copied) }
+            return .cancelled
+        }
+
+        let hook = hookLock.withLock { _beforeVerify }
+        hook?(tmpDst)
+
+        var st = stat()
+        if stat(tmpDst, &st) != 0 || st.st_size != copied {
+            unlink(tmpDst)
+            if copied > 0 { state.addLiveBytes(-copied) }
+            return .failure(EIO, "Verifica del contenuto non riuscita", true)
+        }
+
+        let fd = open(tmpDst, O_RDONLY)
+        if fd < 0 {
+            let err = errno != 0 ? errno : EIO
+            unlink(tmpDst)
+            if copied > 0 { state.addLiveBytes(-copied) }
+            return .failure(err, String(cString: strerror(err)), Self.transientErrnos.contains(err))
+        }
+        defer { close(fd) }
+
+        var hasher = SHA256()
+        var seen: Int64 = 0
+        while true {
+            if state.isCancelled() {
+                unlink(tmpDst)
+                if copied > 0 { state.addLiveBytes(-copied) }
+                return .cancelled
+            }
+            let n = posixIO.read(fd, UnsafeMutableRawPointer(buffer), bufSize)
+            if n < 0 {
+                if errno == EINTR { continue }
+                let err = errno != 0 ? errno : EIO
+                unlink(tmpDst)
+                if copied > 0 { state.addLiveBytes(-copied) }
+                return .failure(err, String(cString: strerror(err)), Self.transientErrnos.contains(err))
+            }
+            if n == 0 { break }
+            hasher.update(bufferPointer: UnsafeRawBufferPointer(start: UnsafeRawPointer(buffer), count: n))
+            seen += Int64(n)
+        }
+
+        if seen != copied || hasher.finalize() != expected {
+            unlink(tmpDst)
+            if copied > 0 { state.addLiveBytes(-copied) }
+            return .failure(EIO, "Verifica del contenuto non riuscita", true)
+        }
+        return nil
     }
 }

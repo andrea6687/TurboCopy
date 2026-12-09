@@ -50,10 +50,14 @@ public static class Strings
     public static string DryRunTip => IsItalian
         ? "Conta i file che verrebbero copiati o saltati senza scrivere nulla."
         : "Counts what would be copied or skipped without writing anything.";
+    public static string Verify => IsItalian ? "Verifica contenuto (SHA-256)" : "Verify content (SHA-256)";
+    public static string VerifyTip => IsItalian
+        ? "Dopo la scrittura rilegge il file e confronta lo SHA-256 con la sorgente. Se non coincide, il file fallisce e viene ritentato."
+        : "After writing, reads the file back and compares its SHA-256 with the source. A mismatch fails the file and retries it.";
 
     public static string Disclaimer => IsItalian
-        ? "TurboCopy satura la banda copiando più file in parallelo, senza metadati (attributi estesi, ACL, link simbolici), e scrivendo prima su un file temporaneo (.turbocopy.tmp). La velocità massima resta vincolata alla rete e ai dischi. Attiva \"Simulazione\" per verificare prima i file."
-        : "TurboCopy fills the link by copying many files at once, without metadata (extended attributes, ACLs, symbolic links), writing each file to .turbocopy.tmp first. The top speed is still the network and the disks. Turn on Simulation to check the file list first.";
+        ? "TurboCopy satura la banda copiando più file in parallelo, senza metadati (attributi estesi, ACL, link simbolici), e scrivendo prima su un file temporaneo (.turbocopy.tmp). Dopo la scrittura confronta lo SHA-256 di sorgente e destinazione. La velocità massima resta vincolata alla rete e ai dischi."
+        : "TurboCopy fills the link by copying many files at once, without metadata (extended attributes, ACLs, symbolic links), writing each file to .turbocopy.tmp first. After the write it compares the source and destination SHA-256. The top speed is still the network and the disks.";
 
     public static string CurrentSpeedTitle => IsItalian ? "Velocità attuale" : "Current speed";
     public static string AverageSpeedTitle => IsItalian ? "Velocità media" : "Average speed";
@@ -109,7 +113,8 @@ public static class Strings
             new("Riprendi (salta file identici)", "Controlla dimensione e data di modifica (±2s) in destinazione: se il file è già uguale, lo salta."),
             new("Escludi .sparsebundle", "Salta i backup Time Machine (.sparsebundle), fatti di moltissimi file piccoli."),
             new("Includi file nascosti e di sistema", "Se disattivo, ignora .DS_Store, ._*, .Spotlight-V100, .Trashes, .fseventsd, Thumbs.db, desktop.ini, $RECYCLE.BIN e System Volume Information."),
-            new("Simulazione (Dry Run)", "Esplora la sorgente e mostra quanti file verrebbero copiati o saltati, senza scrivere.")
+            new("Simulazione (Dry Run)", "Esplora la sorgente e mostra quanti file verrebbero copiati o saltati, senza scrivere."),
+            new("Verifica contenuto (SHA-256)", "Dopo la scrittura rilegge la destinazione e confronta lo SHA-256 con i byte letti dalla sorgente. Se non coincidono, il file non viene pubblicato, conta come fallito e viene ritentato. È attiva di default. La ripresa continua a saltare per dimensione e data, non per hash.")
         ]),
         new("Avvisi e limiti",
         [
@@ -133,7 +138,8 @@ public static class Strings
             new("Resume (skip identical files)", "Compares size and modification time (±2s) at the destination and skips files that already match."),
             new("Exclude .sparsebundle", "Skips Time Machine backups (.sparsebundle), which are made of a very large number of small files."),
             new("Include hidden and system files", "When off, skips .DS_Store, ._*, .Spotlight-V100, .Trashes, .fseventsd, Thumbs.db, desktop.ini, $RECYCLE.BIN and System Volume Information."),
-            new("Simulation (dry run)", "Walks the source and counts what would be copied or skipped, without writing.")
+            new("Simulation (dry run)", "Walks the source and counts what would be copied or skipped, without writing."),
+            new("Verify content (SHA-256)", "After the write, reads the destination back and compares its SHA-256 with the bytes read from the source. A mismatch is not published: the file counts as failed and is retried. On by default. Resume still skips by size and modification time, not by hash.")
         ]),
         new("Limits",
         [

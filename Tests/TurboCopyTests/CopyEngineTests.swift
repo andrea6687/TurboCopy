@@ -501,6 +501,159 @@ final class CopyEngineTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: dst.appendingPathComponent("a.txt").path))
     }
 
+    func testCorruptedFileAfterWriteIsNotPublished() throws {
+        let src = tempDir.appendingPathComponent("src")
+        let dst = tempDir.appendingPathComponent("dst")
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dst, withIntermediateDirectories: true)
+
+        let payload = Data(repeating: 0xAB, count: 1500 * 1024)
+        try payload.write(to: src.appendingPathComponent("data.bin"))
+        let previous = Data("previous-contents".utf8)
+        let published = dst.appendingPathComponent("data.bin")
+        try previous.write(to: published)
+
+        let engine = CopyEngine()
+        engine.beforeVerify = { path in
+            Self.flipLastByte(path)
+        }
+        let snap = try engine.run(config: CopyConfiguration(
+            sourcePath: src.path,
+            destinationPath: dst.path,
+            workers: 1,
+            bufferMB: 1,
+            retries: 0,
+            resume: false
+        ))
+
+        XCTAssertEqual(snap.filesCopied, 0)
+        XCTAssertEqual(snap.filesFailed, 1)
+        XCTAssertTrue(snap.recentErrors.first?.message.lowercased().contains("verifica") == true)
+        XCTAssertEqual(try Data(contentsOf: published), previous)
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: dst.path)
+            .filter { $0.contains(".turbocopy.tmp") }
+        XCTAssertTrue(leftovers.isEmpty)
+    }
+
+    func testVerificationMismatchIsRetried() throws {
+        let src = tempDir.appendingPathComponent("src")
+        let dst = tempDir.appendingPathComponent("dst")
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        let payload = Data(repeating: 0xCD, count: 64 * 1024)
+        try payload.write(to: src.appendingPathComponent("data.bin"))
+
+        let counter = AttemptCounter()
+        let engine = CopyEngine()
+        engine.beforeVerify = { path in
+            if counter.next() == 1 {
+                Self.flipLastByte(path)
+            }
+        }
+        let snap = try engine.run(config: CopyConfiguration(
+            sourcePath: src.path,
+            destinationPath: dst.path,
+            workers: 1,
+            bufferMB: 1,
+            retries: 1,
+            resume: false
+        ))
+
+        XCTAssertEqual(counter.count, 2)
+        XCTAssertEqual(snap.filesCopied, 1)
+        XCTAssertEqual(snap.filesFailed, 0)
+        XCTAssertEqual(try Data(contentsOf: dst.appendingPathComponent("data.bin")), payload)
+    }
+
+    func testVerifyOffDoesNotReadTheDestinationBack() throws {
+        let src = tempDir.appendingPathComponent("src")
+        let dst = tempDir.appendingPathComponent("dst")
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        let payload = Data(repeating: 0x11, count: 32 * 1024)
+        try payload.write(to: src.appendingPathComponent("data.bin"))
+
+        let counter = AttemptCounter()
+        let engine = CopyEngine()
+        engine.beforeVerify = { path in
+            counter.next()
+            Self.flipLastByte(path)
+        }
+        let snap = try engine.run(config: CopyConfiguration(
+            sourcePath: src.path,
+            destinationPath: dst.path,
+            workers: 1,
+            bufferMB: 1,
+            retries: 0,
+            resume: false,
+            verify: false
+        ))
+
+        XCTAssertEqual(counter.count, 0)
+        XCTAssertEqual(snap.filesCopied, 1)
+        XCTAssertEqual(snap.filesFailed, 0)
+        XCTAssertEqual(try Data(contentsOf: dst.appendingPathComponent("data.bin")), payload)
+    }
+
+    func testManySmallFilesMatchSource() throws {
+        let src = tempDir.appendingPathComponent("src")
+        let dst = tempDir.appendingPathComponent("dst")
+        let count = 400
+        for i in 0..<count {
+            let dir = src.appendingPathComponent("g\(i % 10)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let size = i % 11 == 0 ? 0 : (i * 977) % (200 * 1024)
+            var data = Data(count: size)
+            if size > 0 {
+                data[0] = UInt8(i & 0xFF)
+                data[size - 1] = UInt8((i >> 8) & 0xFF)
+                if size > 2 {
+                    data[size / 2] = UInt8((i * 3) & 0xFF)
+                }
+            }
+            try data.write(to: dir.appendingPathComponent("f\(i).bin"))
+        }
+
+        let snap = try CopyEngine().run(config: CopyConfiguration(
+            sourcePath: src.path,
+            destinationPath: dst.path,
+            workers: 8,
+            bufferMB: 8,
+            retries: 0,
+            resume: false
+        ))
+        XCTAssertEqual(snap.filesFailed, 0)
+        XCTAssertEqual(snap.filesCopied, count)
+        XCTAssertEqual(snap.filesSkipped, 0)
+        XCTAssertEqual(try fileHashes(under: src), try fileHashes(under: dst))
+    }
+
+    private final class AttemptCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+
+        var count: Int { lock.withLock { value } }
+
+        func next() -> Int {
+            lock.withLock {
+                value += 1
+                return value
+            }
+        }
+    }
+
+    private static func flipLastByte(_ path: String) {
+        let fd = open(path, O_RDWR)
+        precondition(fd >= 0, "open \(path) failed")
+        defer { _ = close(fd) }
+        let end = lseek(fd, 0, SEEK_END)
+        precondition(end > 0)
+        precondition(lseek(fd, end - 1, SEEK_SET) == end - 1)
+        var byte: UInt8 = 0
+        precondition(read(fd, &byte, 1) == 1)
+        byte ^= 0xFF
+        precondition(lseek(fd, end - 1, SEEK_SET) == end - 1)
+        precondition(write(fd, &byte, 1) == 1)
+    }
+
     private func fileHashes(under root: URL) throws -> [String: String] {
         let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL
         let rootPath = resolvedRoot.path

@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Globalization;
+using System.Security.Cryptography;
 
 namespace TurboCopy.Core;
 
@@ -23,12 +25,18 @@ public sealed class CopyEngine
         "System Volume Information"
     };
 
+    private readonly ArrayPool<byte> _copyBuffers = ArrayPool<byte>.Create(32 * 1024 * 1024, 32);
     private EngineState? _active;
 
     /// <summary>
     /// Test seam. Invoked on the worker after the temporary file is created and before the first read.
     /// </summary>
     internal Action<string>? OnTempFileCreated { get; set; }
+
+    /// <summary>
+    /// Test seam. Invoked after the temporary file has been written and closed, before it is read back.
+    /// </summary>
+    internal Action<string>? BeforeVerify { get; set; }
 
     public void Cancel() => _active?.SetCancelled();
 
@@ -283,7 +291,7 @@ public sealed class CopyEngine
                 if (state.IsCancelled())
                     return;
 
-                var result = CopyFile(item, config.BufferBytes, state);
+                var result = CopyFile(item, config, state);
                 switch (result.Outcome)
                 {
                     case CopyOutcome.Success:
@@ -330,11 +338,14 @@ public sealed class CopyEngine
         return Math.Abs(UnixSeconds(info.LastWriteTimeUtc) - UnixSeconds(item.MtimeUtc)) <= MtimeToleranceSec;
     }
 
-    private CopyAttempt CopyFile(CopyTaskItem item, int bufSize, EngineState state)
+    private CopyAttempt CopyFile(CopyTaskItem item, CopyConfiguration config, EngineState state)
     {
+        var bufSize = config.BufferBytes;
         var tmp = item.DstIo + TmpSuffix;
+        var buffer = _copyBuffers.Rent(bufSize);
         FileStream? input = null;
         FileStream? output = null;
+        IncrementalHash? sourceHash = null;
         long copied = 0;
         var deleteTmp = false;
         try
@@ -342,8 +353,9 @@ public sealed class CopyEngine
             input = new FileStream(item.SrcIo, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.SequentialScan);
             output = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.SequentialScan);
             OnTempFileCreated?.Invoke(tmp);
+            if (config.Verify)
+                sourceHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
 
-            var buffer = new byte[bufSize];
             while (true)
             {
                 if (state.IsCancelled())
@@ -354,16 +366,46 @@ public sealed class CopyEngine
                     return CopyAttempt.Cancelled();
                 }
 
-                var n = input.Read(buffer, 0, buffer.Length);
+                var n = input.Read(buffer, 0, bufSize);
                 if (n == 0)
                     break;
                 output.Write(buffer, 0, n);
+                sourceHash?.AppendData(buffer.AsSpan(0, n));
                 copied += n;
                 state.AddLiveBytes(n);
             }
 
             Close(ref output);
             Close(ref input);
+
+            if (config.Verify)
+            {
+                if (state.IsCancelled())
+                {
+                    if (copied > 0)
+                        state.AddLiveBytes(-copied);
+                    return CopyAttempt.Cancelled();
+                }
+
+                BeforeVerify?.Invoke(tmp);
+                var expected = sourceHash!.GetHashAndReset();
+                var actual = HashWrittenFile(tmp, buffer, bufSize, state);
+                if (actual == null)
+                {
+                    if (copied > 0)
+                        state.AddLiveBytes(-copied);
+                    return CopyAttempt.Cancelled();
+                }
+
+                if (!expected.AsSpan().SequenceEqual(actual))
+                {
+                    deleteTmp = true;
+                    if (copied > 0)
+                        state.AddLiveBytes(-copied);
+                    return CopyAttempt.VerificationMismatch();
+                }
+            }
+
             try
             {
                 File.SetLastWriteTimeUtc(tmp, item.MtimeUtc);
@@ -385,11 +427,30 @@ public sealed class CopyEngine
         }
         finally
         {
+            sourceHash?.Dispose();
             Close(ref output);
             Close(ref input);
             if (deleteTmp)
                 TryDelete(tmp);
+            _copyBuffers.Return(buffer);
         }
+    }
+
+    private static byte[]? HashWrittenFile(string path, byte[] buffer, int bufSize, EngineState state)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.SequentialScan);
+        while (true)
+        {
+            if (state.IsCancelled())
+                return null;
+            var n = input.Read(buffer, 0, bufSize);
+            if (n == 0)
+                break;
+            hash.AppendData(buffer.AsSpan(0, n));
+        }
+
+        return hash.GetHashAndReset();
     }
 
     private static void SleepUnlessCancelled(EngineState state, int attempt)
@@ -501,6 +562,11 @@ public sealed class CopyEngine
         }
     }
 
+    private static string VerificationFailedMessage() =>
+        CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("it", StringComparison.OrdinalIgnoreCase)
+            ? "Verifica del contenuto non riuscita"
+            : "Content verification failed";
+
     private static string UnknownError() =>
         CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("it", StringComparison.OrdinalIgnoreCase)
             ? "Errore sconosciuto"
@@ -563,6 +629,13 @@ public sealed class CopyEngine
             Outcome = CopyOutcome.Failure,
             Message = string.IsNullOrWhiteSpace(ex.Message) ? UnknownError() : ex.Message,
             Transient = transient
+        };
+
+        public static CopyAttempt VerificationMismatch() => new()
+        {
+            Outcome = CopyOutcome.Failure,
+            Message = VerificationFailedMessage(),
+            Transient = true
         };
     }
 

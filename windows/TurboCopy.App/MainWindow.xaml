@@ -145,6 +145,7 @@
                             <CheckBox Content="{x:Static local:Strings.ExcludeBundle}" IsChecked="{Binding ExcludeSparsebundle}" ToolTip="{x:Static local:Strings.ExcludeBundleTip}" Margin="0,0,16,6"/>
                             <CheckBox Content="{x:Static local:Strings.IncludeJunk}" IsChecked="{Binding IncludeJunk}" ToolTip="{x:Static local:Strings.IncludeJunkTip}" Margin="0,0,16,6"/>
                             <CheckBox Content="{x:Static local:Strings.DryRun}" IsChecked="{Binding DryRun}" ToolTip="{x:Static local:Strings.DryRunTip}" Margin="0,0,16,6"/>
+                            <CheckBox Content="{x:Static local:Strings.Verify}" IsChecked="{Binding Verify}" ToolTip="{x:Static local:Strings.VerifyTip}" Margin="0,0,16,6"/>
                         </WrapPanel>
                         <Grid IsEnabled="{Binding IsIdle}">
                             <Grid.ColumnDefinitions>
