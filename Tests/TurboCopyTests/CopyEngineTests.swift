@@ -502,9 +502,12 @@ final class CopyEngineTests: XCTestCase {
     }
 
     private func fileHashes(under root: URL) throws -> [String: String] {
+        let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL
+        let rootPath = resolvedRoot.path
+        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
         let keys: Set<URLResourceKey> = [.isRegularFileKey]
         guard let enumerator = FileManager.default.enumerator(
-            at: root,
+            at: resolvedRoot,
             includingPropertiesForKeys: Array(keys),
             options: []
         ) else {
@@ -514,9 +517,14 @@ final class CopyEngineTests: XCTestCase {
         for case let url as URL in enumerator {
             let values = try url.resourceValues(forKeys: keys)
             guard values.isRegularFile == true else { continue }
-            let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-            let rel = String(url.path.dropFirst(prefix.count))
-            hashes[rel] = SHA256.hash(data: try Data(contentsOf: url))
+            let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+            let path = resolved.path
+            guard path.hasPrefix(prefix) else {
+                XCTFail("Expected \(path) to be inside \(prefix)")
+                continue
+            }
+            let key = String(path.dropFirst(prefix.count)).precomposedStringWithCanonicalMapping
+            hashes[key] = SHA256.hash(data: try Data(contentsOf: resolved))
                 .map { String(format: "%02x", $0) }
                 .joined()
         }
