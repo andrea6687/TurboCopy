@@ -71,6 +71,18 @@ public enum CopyEngineError: LocalizedError {
     }
 }
 
+struct POSIXIO {
+    var read: (Int32, UnsafeMutableRawPointer, Int) -> Int
+    var write: (Int32, UnsafeRawPointer, Int) -> Int
+    var close: (Int32) -> Int32
+
+    static let system = POSIXIO(
+        read: { Darwin.read($0, $1, $2) },
+        write: { Darwin.write($0, $1, $2) },
+        close: { Darwin.close($0) }
+    )
+}
+
 private struct CopyTaskItem {
     let src: String
     let dst: String
@@ -209,12 +221,21 @@ public final class CopyEngine: @unchecked Sendable {
         EIO, EAGAIN, ETIMEDOUT, ECONNRESET, EHOSTUNREACH, ENETUNREACH, EPIPE
     ]
 
+    private let posixIO: POSIXIO
+    private let stateLock = NSLock()
     private var activeState: EngineState?
 
-    public init() {}
+    public convenience init() {
+        self.init(posixIO: .system)
+    }
+
+    init(posixIO: POSIXIO) {
+        self.posixIO = posixIO
+    }
 
     public func cancel() {
-        activeState?.setCancelled()
+        let state = stateLock.withLock { activeState }
+        state?.setCancelled()
     }
 
     public func run(
@@ -231,12 +252,23 @@ public final class CopyEngine: @unchecked Sendable {
             throw CopyEngineError.sourceNotFound(srcRoot)
         }
 
-        if dstRoot == srcRoot || dstRoot.hasPrefix(srcRoot.hasSuffix("/") ? srcRoot : srcRoot + "/") {
+        let resolvedSrc = Self.canonicalPath(srcRoot)
+        let resolvedDst = Self.canonicalPath(dstRoot)
+        if Self.pathIsSameOrInside(destination: resolvedDst, source: resolvedSrc) {
             throw CopyEngineError.destinationInsideSource
         }
 
         let state = EngineState()
-        self.activeState = state
+        stateLock.withLock {
+            self.activeState = state
+        }
+        defer {
+            stateLock.withLock {
+                if self.activeState === state {
+                    self.activeState = nil
+                }
+            }
+        }
         let startTime = Date()
         let bufSize = config.bufferMB * 1024 * 1024
 
@@ -285,9 +317,81 @@ public final class CopyEngine: @unchecked Sendable {
         return finalSnap
     }
 
+    private static func canonicalPath(_ path: String) -> String {
+        var url = URL(fileURLWithPath: path).standardizedFileURL
+        var missingComponents: [String] = []
+        while !FileManager.default.fileExists(atPath: url.path) {
+            let parent = url.deletingLastPathComponent()
+            if parent.path == url.path { break }
+            missingComponents.append(url.lastPathComponent)
+            url = parent
+        }
+        var resolved = url.resolvingSymlinksInPath().standardizedFileURL
+        for component in missingComponents.reversed() {
+            resolved.appendPathComponent(component)
+        }
+        return resolved.standardizedFileURL.path
+    }
+
+    /// Component comparison after symlink resolution. Each component is NFC, so a sibling
+    /// such as `src-dest` is not treated as inside `src`, and NFC/NFD spellings of the same
+    /// name are the same component.
+    private static func pathIsSameOrInside(destination: String, source: String) -> Bool {
+        let dst = pathComponents(destination)
+        let src = pathComponents(source)
+        guard dst.count >= src.count else { return false }
+        let caseSensitive = volumeIsCaseSensitive(source)
+        for index in 0..<src.count {
+            if !componentsEqual(dst[index], src[index], caseSensitive: caseSensitive) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func pathComponents(_ path: String) -> [String] {
+        path.split(separator: "/", omittingEmptySubsequences: true).map {
+            String($0).precomposedStringWithCanonicalMapping
+        }
+    }
+
+    private static func componentsEqual(_ lhs: String, _ rhs: String, caseSensitive: Bool) -> Bool {
+        if caseSensitive {
+            return lhs == rhs
+        }
+        return lhs.caseInsensitiveCompare(rhs) == .orderedSame
+    }
+
+    private static func volumeIsCaseSensitive(_ path: String) -> Bool {
+        var url = URL(fileURLWithPath: path)
+        while !FileManager.default.fileExists(atPath: url.path) {
+            let parent = url.deletingLastPathComponent()
+            if parent.path == url.path { break }
+            url = parent
+        }
+        let values = try? url.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        return values?.volumeSupportsCaseSensitiveNames == true
+    }
+
+    static func tempFilePath(for destinationPath: String, threadID: UInt32) -> String {
+        "\(destinationPath)\(tmpSuffix).\(threadID)"
+    }
+
+    static func isTempFileName(_ name: String) -> Bool {
+        if name.hasSuffix(tmpSuffix) {
+            return true
+        }
+        guard let range = name.range(of: "\(tmpSuffix).", options: .backwards) else {
+            return false
+        }
+        let tidSuffix = name[range.upperBound...]
+        return !tidSuffix.isEmpty && tidSuffix.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
     private func isJunk(_ name: String, includeJunk: Bool) -> Bool {
+        if Self.isTempFileName(name) { return true }
         if includeJunk { return false }
-        return Self.junkNames.contains(name) || name.hasPrefix("._") || name.hasSuffix(Self.tmpSuffix)
+        return Self.junkNames.contains(name) || name.hasPrefix("._")
     }
 
     private func walkDirectory(
@@ -448,7 +552,7 @@ public final class CopyEngine: @unchecked Sendable {
 
     private func copyFilePOSIX(item: CopyTaskItem, bufSize: Int, state: EngineState) -> CopyResult {
         let tid = pthread_mach_thread_np(pthread_self())
-        let tmpDst = "\(item.dst)\(Self.tmpSuffix).\(tid)"
+        let tmpDst = Self.tempFilePath(for: item.dst, threadID: tid)
 
         let fdIn = open(item.src, O_RDONLY)
         if fdIn < 0 {
@@ -471,14 +575,15 @@ public final class CopyEngine: @unchecked Sendable {
 
         while true {
             if state.isCancelled() {
-                close(fdOut)
+                _ = posixIO.close(fdOut)
                 unlink(tmpDst)
                 if copiedThisAttempt > 0 { state.addLiveBytes(-copiedThisAttempt) }
                 return .cancelled
             }
 
-            let nRead = read(fdIn, buffer, bufSize)
+            let nRead = posixIO.read(fdIn, UnsafeMutableRawPointer(buffer), bufSize)
             if nRead < 0 {
+                if errno == EINTR { continue }
                 failErrno = errno
                 failMsg = String(cString: strerror(failErrno))
                 failed = true
@@ -490,10 +595,25 @@ public final class CopyEngine: @unchecked Sendable {
 
             var offset = 0
             while offset < nRead {
-                let nWritten = write(fdOut, buffer.advanced(by: offset), nRead - offset)
-                if nWritten <= 0 {
+                let nWritten = posixIO.write(fdOut, UnsafeRawPointer(buffer.advanced(by: offset)), nRead - offset)
+                if nWritten < 0 {
+                    if errno == EINTR {
+                        if state.isCancelled() {
+                            _ = posixIO.close(fdOut)
+                            unlink(tmpDst)
+                            if copiedThisAttempt > 0 { state.addLiveBytes(-copiedThisAttempt) }
+                            return .cancelled
+                        }
+                        continue
+                    }
                     failErrno = errno != 0 ? errno : EIO
                     failMsg = String(cString: strerror(failErrno))
+                    failed = true
+                    break
+                }
+                if nWritten == 0 {
+                    failErrno = EIO
+                    failMsg = String(cString: strerror(EIO))
                     failed = true
                     break
                 }
@@ -505,7 +625,12 @@ public final class CopyEngine: @unchecked Sendable {
             state.addLiveBytes(Int64(nRead))
         }
 
-        close(fdOut)
+        let closeResult = posixIO.close(fdOut)
+        if !failed && closeResult != 0 {
+            failErrno = errno != 0 ? errno : EIO
+            failMsg = String(cString: strerror(failErrno))
+            failed = true
+        }
 
         if failed {
             unlink(tmpDst)
