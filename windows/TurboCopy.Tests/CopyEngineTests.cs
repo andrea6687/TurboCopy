@@ -448,6 +448,119 @@ public sealed class CopyEngineTests : IDisposable
         Assert.Equal(1, cfg.BufferMB);
         Assert.Equal(10, cfg.Retries);
         Assert.Equal(1 * 1024 * 1024, cfg.BufferBytes);
+        Assert.True(new CopyConfiguration(_root, _root).Verify);
+    }
+
+    [Fact]
+    public void CorruptedFileAfterWriteIsNotPublished()
+    {
+        var src = Path.Combine(_root, "src");
+        var dst = Path.Combine(_root, "dst");
+        Directory.CreateDirectory(src);
+        Directory.CreateDirectory(dst);
+        var payload = new byte[1500 * 1024];
+        new Random(3).NextBytes(payload);
+        File.WriteAllBytes(Path.Combine(src, "data.bin"), payload);
+        var previous = "previous-contents"u8.ToArray();
+        var published = Path.Combine(dst, "data.bin");
+        File.WriteAllBytes(published, previous);
+
+        var engine = new CopyEngine
+        {
+            BeforeVerify = FlipLastByte
+        };
+        var snap = engine.Run(new CopyConfiguration(src, dst, workers: 1, bufferMB: 1, retries: 0, resume: false));
+
+        Assert.Equal(0, snap.FilesCopied);
+        Assert.Equal(1, snap.FilesFailed);
+        Assert.Contains("verif", snap.RecentErrors.Single().Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(previous, File.ReadAllBytes(published));
+        Assert.Empty(TempFiles(dst));
+    }
+
+    [Fact]
+    public void VerificationMismatchIsRetried()
+    {
+        var src = Path.Combine(_root, "src");
+        var dst = Path.Combine(_root, "dst");
+        Directory.CreateDirectory(src);
+        var payload = new byte[64 * 1024];
+        new Random(9).NextBytes(payload);
+        File.WriteAllBytes(Path.Combine(src, "data.bin"), payload);
+
+        var attempts = 0;
+        var engine = new CopyEngine
+        {
+            BeforeVerify = path =>
+            {
+                if (Interlocked.Increment(ref attempts) == 1)
+                    FlipLastByte(path);
+            }
+        };
+        var snap = engine.Run(new CopyConfiguration(src, dst, workers: 1, bufferMB: 1, retries: 1, resume: false));
+
+        Assert.Equal(2, attempts);
+        Assert.Equal(1, snap.FilesCopied);
+        Assert.Equal(0, snap.FilesFailed);
+        Assert.Equal(payload, File.ReadAllBytes(Path.Combine(dst, "data.bin")));
+        Assert.Empty(TempFiles(dst));
+    }
+
+    [Fact]
+    public void VerifyOffDoesNotReadTheDestinationBack()
+    {
+        var src = Path.Combine(_root, "src");
+        var dst = Path.Combine(_root, "dst");
+        Directory.CreateDirectory(src);
+        var payload = new byte[32 * 1024];
+        new Random(4).NextBytes(payload);
+        File.WriteAllBytes(Path.Combine(src, "data.bin"), payload);
+
+        var hooked = 0;
+        var engine = new CopyEngine
+        {
+            BeforeVerify = path =>
+            {
+                Interlocked.Increment(ref hooked);
+                FlipLastByte(path);
+            }
+        };
+        var snap = engine.Run(new CopyConfiguration(src, dst, workers: 1, bufferMB: 1, retries: 0, resume: false, verify: false));
+
+        Assert.Equal(0, hooked);
+        Assert.Equal(1, snap.FilesCopied);
+        Assert.Equal(0, snap.FilesFailed);
+        Assert.Equal(payload, File.ReadAllBytes(Path.Combine(dst, "data.bin")));
+    }
+
+    [Fact]
+    public void ManySmallFilesMatchSource()
+    {
+        var src = Path.Combine(_root, "src");
+        var dst = Path.Combine(_root, "dst");
+        const int count = 500;
+        for (var i = 0; i < count; i++)
+        {
+            var dir = Path.Combine(src, "g" + (i % 10));
+            Directory.CreateDirectory(dir);
+            var size = i % 11 == 0 ? 0 : (i * 977) % (200 * 1024);
+            var data = new byte[size];
+            if (size > 0)
+            {
+                data[0] = (byte)i;
+                data[size - 1] = (byte)(i >> 8);
+                if (size > 2)
+                    data[size / 2] = (byte)(i * 3);
+            }
+            File.WriteAllBytes(Path.Combine(dir, "f" + i + ".bin"), data);
+        }
+
+        var snap = new CopyEngine().Run(new CopyConfiguration(src, dst, workers: 8, bufferMB: 8, retries: 0, resume: false));
+        Assert.Equal(0, snap.FilesFailed);
+        Assert.Equal(count, snap.FilesCopied);
+        Assert.Equal(0, snap.FilesSkipped);
+        Assert.Equal(FileHashes(src), FileHashes(dst));
+        Assert.Empty(TempFiles(dst));
     }
 
     [Fact]
@@ -610,6 +723,16 @@ public sealed class CopyEngineTests : IDisposable
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "GetShortPathNameW")]
     private static extern uint GetShortPathName(string longPath, char[] shortPath, uint cchBuffer);
+
+    private static void FlipLastByte(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+        stream.Position = stream.Length - 1;
+        var value = stream.ReadByte();
+        stream.Position = stream.Length - 1;
+        stream.WriteByte((byte)(value ^ 0xFF));
+        stream.Flush(flushToDisk: true);
+    }
 
     private static long Unix(DateTime utc) => new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc)).ToUnixTimeSeconds();
 

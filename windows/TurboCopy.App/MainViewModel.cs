@@ -52,6 +52,7 @@ public sealed class MainViewModel : ObservableObject
     private bool _includeJunk;
     private bool _excludeSparsebundle = true;
     private bool _dryRun;
+    private bool _verify = true;
     private bool _isRunning;
     private string? _alert;
     private CopyProgressSnapshot? _snapshot;
@@ -212,6 +213,7 @@ public sealed class MainViewModel : ObservableObject
     public bool IncludeJunk { get => _includeJunk; set => Set(ref _includeJunk, value); }
     public bool ExcludeSparsebundle { get => _excludeSparsebundle; set => Set(ref _excludeSparsebundle, value); }
     public bool DryRun { get => _dryRun; set => Set(ref _dryRun, value); }
+    public bool Verify { get => _verify; set => Set(ref _verify, value); }
 
     public bool IsRunning
     {
@@ -295,7 +297,8 @@ public sealed class MainViewModel : ObservableObject
             resume: _resume,
             includeJunk: _includeJunk,
             excludeSparsebundle: _excludeSparsebundle,
-            dryRun: _dryRun);
+            dryRun: _dryRun,
+            verify: _verify);
 
         _speed.Clear();
         SpeedHistory = [];

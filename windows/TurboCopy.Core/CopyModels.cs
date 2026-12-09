@@ -13,7 +13,8 @@ public sealed class CopyConfiguration
         bool resume = true,
         bool includeJunk = false,
         bool excludeSparsebundle = false,
-        bool dryRun = false)
+        bool dryRun = false,
+        bool verify = true)
     {
         SourcePath = sourcePath ?? throw new ArgumentNullException(nameof(sourcePath));
         DestinationPath = destinationPath ?? throw new ArgumentNullException(nameof(destinationPath));
@@ -24,6 +25,7 @@ public sealed class CopyConfiguration
         IncludeJunk = includeJunk;
         ExcludeSparsebundle = excludeSparsebundle;
         DryRun = dryRun;
+        Verify = verify;
     }
 
     public string SourcePath { get; }
@@ -35,6 +37,7 @@ public sealed class CopyConfiguration
     public bool IncludeJunk { get; }
     public bool ExcludeSparsebundle { get; }
     public bool DryRun { get; }
+    public bool Verify { get; }
 
     public int BufferBytes => BufferMB * 1024 * 1024;
 }

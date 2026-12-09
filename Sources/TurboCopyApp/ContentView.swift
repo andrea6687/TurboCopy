@@ -41,6 +41,7 @@ final class TurboCopyViewModel: ObservableObject {
     @Published var includeJunk: Bool = false
     @Published var excludeSparsebundle: Bool = true
     @Published var dryRun: Bool = false
+    @Published var verify: Bool = true
 
     @Published var isRunning: Bool = false
     @Published var snapshot: CopyProgressSnapshot?
@@ -107,7 +108,8 @@ final class TurboCopyViewModel: ObservableObject {
             resume: resume,
             includeJunk: includeJunk,
             excludeSparsebundle: excludeSparsebundle,
-            dryRun: dryRun
+            dryRun: dryRun,
+            verify: verify
         )
 
         isRunning = true
@@ -275,16 +277,23 @@ struct ContentView: View {
 
     private var optionsPanel: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 20) {
-                Toggle("Riprendi (salta file identici)", isOn: $vm.resume)
-                    .help("Salta i file già presenti in destinazione con stessa dimensione e data (±2s). Ideale per riprendere una copia interrotta.")
-                Toggle("Escludi .sparsebundle (Time Machine)", isOn: $vm.excludeSparsebundle)
-                    .help("Salta i pacchetti di backup Time Machine (.sparsebundle), che contengono decine di migliaia di piccoli file e rallentano molto il Wi-Fi.")
-                Toggle("Includi file nascosti macOS", isOn: $vm.includeJunk)
-                    .help("Di default vengono esclusi .DS_Store, ._*, .Spotlight-V100 e .Trashes per velocizzare la copia. Attiva solo se ti servono.")
-                Toggle("Simulazione (Dry Run)", isOn: $vm.dryRun)
-                    .help("Scansiona e conteggia i file che verrebbero copiati o saltati senza scrivere nulla su disco.")
-                Spacer()
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 20) {
+                    Toggle("Riprendi (salta file identici)", isOn: $vm.resume)
+                        .help("Salta i file già presenti in destinazione con stessa dimensione e data (±2s). Ideale per riprendere una copia interrotta.")
+                    Toggle("Escludi .sparsebundle (Time Machine)", isOn: $vm.excludeSparsebundle)
+                        .help("Salta i pacchetti di backup Time Machine (.sparsebundle), che contengono decine di migliaia di piccoli file e rallentano molto il Wi-Fi.")
+                    Toggle("Includi file nascosti macOS", isOn: $vm.includeJunk)
+                        .help("Di default vengono esclusi .DS_Store, ._*, .Spotlight-V100 e .Trashes per velocizzare la copia. Attiva solo se ti servono.")
+                    Spacer()
+                }
+                HStack(spacing: 20) {
+                    Toggle("Simulazione (Dry Run)", isOn: $vm.dryRun)
+                        .help("Scansiona e conteggia i file che verrebbero copiati o saltati senza scrivere nulla su disco.")
+                    Toggle("Verifica contenuto (SHA-256)", isOn: $vm.verify)
+                        .help("Dopo la scrittura rilegge il file e confronta lo SHA-256 con la sorgente. Se non coincide, il file fallisce e viene ritentato.")
+                    Spacer()
+                }
             }
             .toggleStyle(.checkbox)
             .font(.callout)
@@ -322,7 +331,7 @@ struct ContentView: View {
                 .foregroundStyle(.orange)
                 .font(.caption)
                 .padding(.top, 2)
-            Text("Nota: TurboCopy satura la banda Wi-Fi/LAN copiando più file in parallelo senza metadati macOS (xattr/FinderInfo) e salvando via file temporaneo (.turbocopy.tmp). La velocità massima resta comunque vincolata al Wi-Fi e ai dischi; attiva \"Simulazione\" per verificare prima i file.")
+            Text("Nota: TurboCopy satura la banda Wi-Fi/LAN copiando più file in parallelo senza metadati macOS (xattr/FinderInfo) e salvando via file temporaneo (.turbocopy.tmp). Dopo la scrittura confronta lo SHA-256 di sorgente e destinazione. La velocità massima resta comunque vincolata al Wi-Fi e ai dischi.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer(minLength: 0)
@@ -608,7 +617,8 @@ private struct GuideSheetView: View {
                             ("Riprendi (salta file identici)", "Controlla dimensione e data di modifica (±2s) in destinazione: se il file è già uguale, lo salta senza riscriverlo. Permette di riprendere copie interrotte."),
                             ("Escludi .sparsebundle", "Salta i backup Time Machine (.sparsebundle), formati da decine di migliaia di bande da 8 MB che allungano molto i tempi su Wi-Fi."),
                             ("Includi file nascosti macOS", "Se disattivo (consigliato), ignora .DS_Store, ._*, .Spotlight-V100, .Trashes e .fseventsd."),
-                            ("Simulazione (Dry Run)", "Esplora la sorgente e mostra quanti file verrebbero copiati o saltati senza scrivere nulla in destinazione.")
+                            ("Simulazione (Dry Run)", "Esplora la sorgente e mostra quanti file verrebbero copiati o saltati senza scrivere nulla in destinazione."),
+                            ("Verifica contenuto (SHA-256)", "Dopo la scrittura rilegge la destinazione e confronta lo SHA-256 con i byte letti dalla sorgente. Se non coincidono, il file non viene pubblicato, conta come fallito e viene ritentato. È attiva di default. La ripresa continua a saltare per dimensione e data, non per hash.")
                         ]
                     )
 
