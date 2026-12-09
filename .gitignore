@@ -31,9 +31,3 @@ credentials.json
 # TurboCopy
 build/
 turbocopy_errors.log
-
-# .NET
-bin/
-obj/
-TestResults/
-artifacts/

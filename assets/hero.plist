@@ -3,5 +3,5 @@
 <plist version="1.0"><dict>
 <key>title</key><string>TurboCopy</string>
 <key>icon</key><string>Icon/icon_1024.png</string>
-<key>subtitle</key><array><string>Fast parallel copies to NAS,</string><string>Time Capsule and Wi-Fi disks.</string></array>
+<key>subtitle</key><array><string>Fast, verified copies of large</string><string>folders to a NAS.</string></array>
 </dict></plist>

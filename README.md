@@ -4,13 +4,13 @@
 
 🇮🇹 [Versione italiana](README.it.md)
 
-**Copy large folders to a NAS, a Time Capsule or any network disk much faster than Finder.**
+**A Mac app for fast, verified copies of large folders to a NAS (SMB or AFP).**
 
 ![TurboCopy window with source and destination, copy options and live speed](assets/hero.png)
 
-Finder copies one file at a time and first counts everything, so copying thousands of files over Wi-Fi or to an old Time Capsule crawls. TurboCopy starts at once and copies many files in parallel with large buffers, so it fills the bandwidth your connection really has.
+On a Mac mini over Wi-Fi to an AFP NAS, with verification turned off, TurboCopy was about 1.5–2.5× faster than Finder, `cp` and `ditto` on large files, and about 3.5× faster than `cp` on one run with many small files. SHA-256 verification is on by default: it re-reads the destination and adds time on large files. Turn it off in the window when you want that faster path.
 
-TurboCopy is not affiliated with Apple or UGREEN. Time Capsule is a trademark of Apple.
+TurboCopy is not affiliated with Apple or UGREEN.
 
 - **Starts immediately**: it copies while it is still exploring the folders, no blocking scan.
 - **Parallel streams** (2–32) and **I/O buffer** (1–32 MB), with ready-made profiles: **Wi-Fi Massima Banda**, **Wi-Fi Bilanciato**, **Cavo Gigabit / NAS**.
@@ -33,7 +33,6 @@ The interface is in Italian.
 
 - A Mac with **macOS 14** or later (tested on macOS 26, Apple Silicon).
 - **Xcode** or the Command Line Tools (Swift 5.9 or later), to build it.
-- Windows 10/11: see [Windows](#windows).
 
 ## Install
 
@@ -57,9 +56,9 @@ The script builds the app and installs it as `~/Applications/TurboCopy.app` (sig
 
 ## How it works
 
-`TurboCopyCore` walks the source on one thread and feeds a queue of files to a pool of workers. Each worker copies with plain POSIX `read`/`write` and one large buffer reused for every file on that worker, without extended attributes, Finder info or Quick Look previews. With content check left on, it then reads the destination back and compares SHA-256 digests before restoring the modification date and renaming the temporary file. Over SMB/AFP the per-file latency is what slows Finder down; many files in flight at once hide it.
+`TurboCopyCore` walks the source on one thread and feeds a queue of files to a pool of workers. Each worker copies with plain POSIX `read`/`write` and one large buffer reused for every file on that worker, without extended attributes, Finder info or Quick Look previews. With content check left on, it then reads the destination back and compares SHA-256 digests before restoring the modification date and renaming the temporary file.
 
-The real limit is still the link and the disks: TurboCopy cannot go faster than your Wi-Fi, cable or the slowest disk.
+On SMB and AFP, a copy that moves one file at a time spends a lot of time waiting between files. Copying several at once shortens that wait. It does not fill the link on its own: in the measurements above, with verification off, large files were about 1.5–2.5× faster than Finder, `cp` and `ditto`, and one run of many small files was about 3.5× faster than `cp`. Verification re-reads the destination, so large files take longer when it stays on. TurboCopy cannot go faster than the Wi-Fi, the cable or the slowest disk.
 
 ## Limitations and safety
 
@@ -67,45 +66,6 @@ The real limit is still the link and the disks: TurboCopy cannot go faster than 
 - Files at the destination with the same name and a different size or date are **overwritten**.
 - The destination can't be inside the source.
 - The app is signed locally, not notarized: it runs on the Mac that built it.
-
-## Windows
-
-The Windows app is C# / .NET 8 and WPF, in [`windows/`](windows/). It follows the Mac copy engine: it starts immediately, copies several files at once, writes each file to `.turbocopy.tmp` and renames it only when the file is complete, checks SHA-256 the same way (on by default), and it can resume. Symbolic links are not copied. The window is in Italian when Windows is set to Italian, and in English otherwise. Pressing **Stop** leaves `.turbocopy.tmp` in place and does not publish a destination file that looks complete; the file is redone on the next run.
-
-### Requirements
-
-- **Windows 10 version 1809** or later, or **Windows 11**, 64-bit (x64 or ARM64).
-- A published build does not need a separate .NET install: the exe is self-contained.
-- Building from source needs the **.NET 8 SDK**.
-
-### Download
-
-The exes are the artifacts of the GitHub Actions workflow **Windows**: `TurboCopy-win-x64` and `TurboCopy-win-arm64`. The build is not code-signed.
-
-### SmartScreen
-
-Windows SmartScreen, or the browser, can warn that the publisher is unknown because the exe is not signed. That is expected. If you trust this source, choose **More info** and then **Run anyway**.
-
-### Build from source
-
-From the repository root, on Windows:
-
-```bash
-dotnet build windows/TurboCopy.sln -c Release
-dotnet test windows/TurboCopy.sln -c Release
-dotnet publish windows/TurboCopy.App/TurboCopy.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
-```
-
-The exe is `windows/TurboCopy.App/bin/Release/net8.0-windows10.0.17763.0/win-x64/publish/TurboCopy.exe`. For ARM64 use `-r win-arm64`. On Linux the same `dotnet test` runs the Core tests; publishing the Windows exe needs a Windows runtime identifier, as above.
-
-### Limitations
-
-- Same data limits as on Mac: no alternate data streams, ACLs or symbolic links. It is for bulk data, not a system backup.
-- A file at the destination with the same name and a different size or date is overwritten.
-- The destination cannot be inside the source.
-- Paths longer than 260 characters are supported.
-- Skipped by default: `.DS_Store`, `._*`, `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems`, `.AppleDouble`, `.AppleDB`, `.VolumeIcon.icns`, plus `Thumbs.db`, `desktop.ini`, `$RECYCLE.BIN` and `System Volume Information`. `.sparsebundle` packages can be excluded.
-- The exe is not signed, so SmartScreen warns.
 
 ## Privacy
 
@@ -121,7 +81,6 @@ swift test
 - `Sources/TurboCopyCore`: copy engine (`CopyEngine.swift`).
 - `Sources/TurboCopyApp`: SwiftUI app. `scripts/build_app.sh` builds the bundle and its Info.plist.
 - `Resources/AppIcon.icns` is the icon; `assets/make_hero.swift` builds `assets/hero.png`.
-- The Windows app and its tests are in `windows/`. See [Windows](#windows).
 
 ## License
 

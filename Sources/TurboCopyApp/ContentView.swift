@@ -171,7 +171,7 @@ struct ContentView: View {
 
             HStack(spacing: 14) {
                 PathDropCard(
-                    title: "Sorgente (es. Time Capsule)",
+                    title: "Sorgente (es. cartella)",
                     systemImage: "externaldrive.connected.to.line.below",
                     path: $vm.sourcePath,
                     volumes: vm.mountedVolumes,
@@ -225,7 +225,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("TurboCopy")
                         .font(.title2.bold())
-                    Text("Copia parallela ad alta banda per Wi-Fi, Time Capsule e NAS")
+                    Text("Copie veloci e verificate di cartelle grandi verso un NAS")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -307,7 +307,7 @@ struct ContentView: View {
                     Slider(value: $vm.workers, in: 2...32, step: 1) { _ in
                         vm.preset = .custom
                     }
-                    .help("Numero di file copiati contemporaneamente. Valori alti (12-16) saturano il Wi-Fi sui file piccoli; 6-8 bastano su cavo.")
+                        .help("Numero di file copiati contemporaneamente. Con tanti file piccoli, più flussi riducono l'attesa tra un file e l'altro. Sui file grandi ne bastano meno.")
                 }
                 HStack {
                     Text("Buffer I/O: \(Int(vm.bufferMB)) MB")
@@ -316,7 +316,7 @@ struct ContentView: View {
                     Slider(value: $vm.bufferMB, in: 1...32, step: 1) { _ in
                         vm.preset = .custom
                     }
-                    .help("Dimensione del blocco di lettura/scrittura in RAM per ciascun flusso. 8 MB è ideale in Wi-Fi; 16 MB su Gigabit.")
+                    .help("Dimensione del blocco di lettura/scrittura in RAM per ciascun flusso. 8 MB è un punto di partenza in Wi-Fi; 16 MB su Gigabit.")
                 }
             }
             .disabled(vm.isRunning)
@@ -331,7 +331,7 @@ struct ContentView: View {
                 .foregroundStyle(.orange)
                 .font(.caption)
                 .padding(.top, 2)
-            Text("Nota: TurboCopy satura la banda Wi-Fi/LAN copiando più file in parallelo senza metadati macOS (xattr/FinderInfo) e salvando via file temporaneo (.turbocopy.tmp). Dopo la scrittura confronta lo SHA-256 di sorgente e destinazione. La velocità massima resta comunque vincolata al Wi-Fi e ai dischi.")
+            Text("Nota: TurboCopy copia più file in parallelo, senza metadati macOS (xattr/FinderInfo), e scrive su un file temporaneo (.turbocopy.tmp). La verifica SHA-256, attiva di default, rilegge la destinazione e sui file grandi costa tempo. La velocità resta vincolata al Wi-Fi e ai dischi.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer(minLength: 0)
@@ -605,8 +605,8 @@ private struct GuideSheetView: View {
                     GuideSection(
                         title: "Profili e Parametri di Rete",
                         items: [
-                            ("Flussi paralleli (2–32)", "Numero di file trasferiti in contemporanea. Con 12–16 flussi si abbatte la latenza per-file su Wi-Fi/AFP/SMB (particolarmente efficace con foto, documenti e migliaia di file piccoli)."),
-                            ("Buffer I/O (1–32 MB)", "Dimensione del blocco di memoria usato per leggere e scrivere ciascun flusso. 8 MB è il compromesso ottimale in Wi-Fi; 16 MB è indicato su Ethernet Gigabit."),
+                            ("Flussi paralleli (2–32)", "Numero di file trasferiti in contemporanea. Più flussi riducono l'attesa tra un file e l'altro su Wi-Fi, AFP e SMB, soprattutto con tanti file piccoli."),
+                            ("Buffer I/O (1–32 MB)", "Dimensione del blocco di memoria usato per leggere e scrivere ciascun flusso. 8 MB è un punto di partenza in Wi-Fi; 16 MB su Ethernet Gigabit."),
                             ("Profili preimpostati", "Wi-Fi Massima Banda (16 flussi / 8 MB), Wi-Fi Bilanciato (12 / 8 MB), Cavo Gigabit / NAS (8 / 16 MB).")
                         ]
                     )
@@ -625,7 +625,7 @@ private struct GuideSheetView: View {
                     GuideSection(
                         title: "Avvisi e Limiti Reali (Disclaimer)",
                         items: [
-                            ("Limiti fisici", "TurboCopy satura la banda disponibile eliminando i colli di bottiglia sequenziali del Finder, ma non può superare la velocità fisica del Wi-Fi o dei dischi."),
+                            ("Limiti fisici", "Con la verifica spenta, su un Mac mini in Wi-Fi verso un NAS AFP, i file grandi sono andati circa 1,5–2,5 volte più veloci di Finder, cp e ditto. Tanti file piccoli, circa 3,5 volte più veloci di cp, in una sola prova. La verifica SHA-256 rilegge la destinazione e sui file grandi costa tempo. Non si supera il Wi-Fi né i dischi."),
                             ("Metadati e collegamenti", "Copia i dati e la data di modifica (mtime) tramite chiamate POSIX dirette; non copia attributi estesi macOS (xattr/tag Finder) né link simbolici."),
                             ("Scrittura sicura", "Ogni file viene scritto come .turbocopy.tmp.<id> e rinominato solo a trasferimento completato, evitando file corrotti se cade la rete.")
                         ]
