@@ -1,5 +1,7 @@
 # TurboCopy
 
+> ⚠️ **Alpha software.** Experimental and in early development: it may contain bugs and cause data loss. Use it at your own risk and always back up first. Provided "as is", without warranty of any kind (see [LICENSE](LICENSE)).
+
 🇮🇹 [Versione italiana](README.it.md)
 
 **Copy large folders to a NAS, a Time Capsule or any network disk much faster than Finder.**

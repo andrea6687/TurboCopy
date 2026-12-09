@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using TurboCopy.Core;
 using Xunit;
@@ -273,6 +274,75 @@ public sealed class CopyEngineTests : IDisposable
     }
 
     [Fact]
+    public void DestinationBoundaryUsesNormalizedComponents()
+    {
+        var src = Path.Combine(_root, "src");
+        var sibling = Path.Combine(_root, "src-dest");
+        Directory.CreateDirectory(src);
+        File.WriteAllText(Path.Combine(src, "a.txt"), "a");
+        var engine = new CopyEngine();
+        var cfg = new CopyConfiguration(src, sibling, workers: 1, bufferMB: 1, resume: false, retries: 0);
+
+        var copied = engine.Run(cfg);
+        Assert.Equal(1, copied.FilesCopied);
+        Assert.Equal(0, copied.FilesFailed);
+        Assert.Equal("a", File.ReadAllText(Path.Combine(sibling, "a.txt")));
+
+        var viaParent = Path.Combine(src, "..", "src-other");
+        var viaDotDot = engine.Run(new CopyConfiguration(src, viaParent, workers: 1, bufferMB: 1, resume: false, retries: 0));
+        Assert.Equal(1, viaDotDot.FilesCopied);
+        Assert.Equal("a", File.ReadAllText(Path.GetFullPath(Path.Combine(sibling, "..", "src-other", "a.txt"))));
+
+        var nfc = Path.Combine(_root, "caf\u00e9");
+        var nfdSibling = Path.Combine(_root, "cafe\u0301-dest");
+        Directory.CreateDirectory(nfc);
+        File.WriteAllText(Path.Combine(nfc, "b.txt"), "b");
+        var unicodeSibling = engine.Run(new CopyConfiguration(nfc, nfdSibling, workers: 1, bufferMB: 1, resume: false, retries: 0));
+        Assert.Equal(1, unicodeSibling.FilesCopied);
+        Assert.Equal("b", File.ReadAllText(Path.Combine(nfdSibling, "b.txt")));
+
+        Assert.Throws<DestinationInsideSourceException>(() =>
+            engine.Run(new CopyConfiguration(src, src, workers: 1, bufferMB: 1)));
+        Assert.Throws<DestinationInsideSourceException>(() =>
+            engine.Run(new CopyConfiguration(src, src + Path.DirectorySeparatorChar, workers: 1, bufferMB: 1)));
+        Assert.Throws<DestinationInsideSourceException>(() =>
+            engine.Run(new CopyConfiguration(nfc, Path.Combine(_root, "cafe\u0301"), workers: 1, bufferMB: 1)));
+        Assert.Throws<DestinationInsideSourceException>(() =>
+            engine.Run(new CopyConfiguration(src, Path.Combine(src, "nested"), workers: 1, bufferMB: 1)));
+        Assert.False(Directory.Exists(Path.Combine(src, "nested")));
+
+        var link = Path.Combine(_root, "src-link");
+        Directory.CreateSymbolicLink(link, src);
+        Assert.Throws<DestinationInsideSourceException>(() =>
+            engine.Run(new CopyConfiguration(src, Path.Combine(link, "inside"), workers: 1, bufferMB: 1)));
+        Assert.False(Directory.Exists(Path.Combine(src, "inside")));
+
+        var relativeSrc = Path.GetRelativePath(Directory.GetCurrentDirectory(), src);
+        var relativeSibling = Path.GetRelativePath(Directory.GetCurrentDirectory(), Path.Combine(_root, "src-rel"));
+        var relative = engine.Run(new CopyConfiguration(relativeSrc, relativeSibling, workers: 1, bufferMB: 1, resume: false, retries: 0));
+        Assert.Equal(1, relative.FilesCopied);
+        Assert.Equal("a", File.ReadAllText(Path.Combine(_root, "src-rel", "a.txt")));
+
+        if (OperatingSystem.IsWindows())
+        {
+            var differentCase = Path.Combine(_root, "SRC");
+            Assert.Throws<DestinationInsideSourceException>(() =>
+                engine.Run(new CopyConfiguration(src, differentCase, workers: 1, bufferMB: 1)));
+            var caseSibling = engine.Run(new CopyConfiguration(src, Path.Combine(_root, "SRC-dest"), workers: 1, bufferMB: 1, resume: false, retries: 0));
+            Assert.Equal(1, caseSibling.FilesCopied);
+
+            var shortSrc = ShortPath(src);
+            if (shortSrc != null)
+            {
+                var shortSibling = engine.Run(new CopyConfiguration(shortSrc, Path.Combine(_root, "src-short"), workers: 1, bufferMB: 1, resume: false, retries: 0));
+                Assert.Equal(1, shortSibling.FilesCopied);
+                Assert.Throws<DestinationInsideSourceException>(() =>
+                    engine.Run(new CopyConfiguration(shortSrc, Path.Combine(shortSrc, "nested"), workers: 1, bufferMB: 1)));
+            }
+        }
+    }
+
+    [Fact]
     public void MissingSourceThrowsAndWritesNothing()
     {
         var dst = Path.Combine(_root, "dst");
@@ -525,6 +595,21 @@ public sealed class CopyEngineTests : IDisposable
         }
         return map;
     }
+
+    private static string? ShortPath(string path)
+    {
+        var buffer = new char[1024];
+        var length = GetShortPathName(path, buffer, (uint)buffer.Length);
+        if (length == 0 || length > buffer.Length)
+            return null;
+        var shortPath = new string(buffer, 0, (int)length);
+        if (string.Equals(shortPath, path, StringComparison.OrdinalIgnoreCase))
+            return null;
+        return shortPath;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "GetShortPathNameW")]
+    private static extern uint GetShortPathName(string longPath, char[] shortPath, uint cchBuffer);
 
     private static long Unix(DateTime utc) => new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc)).ToUnixTimeSeconds();
 

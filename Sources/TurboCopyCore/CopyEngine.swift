@@ -254,7 +254,7 @@ public final class CopyEngine: @unchecked Sendable {
 
         let resolvedSrc = Self.canonicalPath(srcRoot)
         let resolvedDst = Self.canonicalPath(dstRoot)
-        if resolvedDst == resolvedSrc || resolvedDst.hasPrefix(resolvedSrc.hasSuffix("/") ? resolvedSrc : resolvedSrc + "/") {
+        if Self.pathIsSameOrInside(destination: resolvedDst, source: resolvedSrc) {
             throw CopyEngineError.destinationInsideSource
         }
 
@@ -331,6 +331,46 @@ public final class CopyEngine: @unchecked Sendable {
             resolved.appendPathComponent(component)
         }
         return resolved.standardizedFileURL.path
+    }
+
+    /// Component comparison after symlink resolution. Each component is NFC, so a sibling
+    /// such as `src-dest` is not treated as inside `src`, and NFC/NFD spellings of the same
+    /// name are the same component.
+    private static func pathIsSameOrInside(destination: String, source: String) -> Bool {
+        let dst = pathComponents(destination)
+        let src = pathComponents(source)
+        guard dst.count >= src.count else { return false }
+        let caseSensitive = volumeIsCaseSensitive(source)
+        for index in 0..<src.count {
+            if !componentsEqual(dst[index], src[index], caseSensitive: caseSensitive) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func pathComponents(_ path: String) -> [String] {
+        path.split(separator: "/", omittingEmptySubsequences: true).map {
+            String($0).precomposedStringWithCanonicalMapping
+        }
+    }
+
+    private static func componentsEqual(_ lhs: String, _ rhs: String, caseSensitive: Bool) -> Bool {
+        if caseSensitive {
+            return lhs == rhs
+        }
+        return lhs.caseInsensitiveCompare(rhs) == .orderedSame
+    }
+
+    private static func volumeIsCaseSensitive(_ path: String) -> Bool {
+        var url = URL(fileURLWithPath: path)
+        while !FileManager.default.fileExists(atPath: url.path) {
+            let parent = url.deletingLastPathComponent()
+            if parent.path == url.path { break }
+            url = parent
+        }
+        let values = try? url.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        return values?.volumeSupportsCaseSensitiveNames == true
     }
 
     static func tempFilePath(for destinationPath: String, threadID: UInt32) -> String {

@@ -1,5 +1,7 @@
 # TurboCopy
 
+> ⚠️ **Versione alpha.** Software sperimentale, in fase iniziale di sviluppo: può contenere errori e causare perdita di dati. Lo usi a tuo rischio: fai sempre un backup prima. È fornito «così com'è», senza garanzie di alcun tipo (vedi [LICENSE](LICENSE)).
+
 🇬🇧 [English version](README.md)
 
 **Copia cartelle grandi su un NAS, una Time Capsule o qualsiasi disco di rete molto più in fretta del Finder.**

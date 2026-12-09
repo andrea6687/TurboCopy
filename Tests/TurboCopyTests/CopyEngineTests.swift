@@ -336,8 +336,8 @@ final class CopyEngineTests: XCTestCase {
             destinationPath: dst.path,
             workers: 4,
             bufferMB: 1,
-            resume: true,
-            retries: 0
+            retries: 0,
+            resume: true
         )
         let snap = try CopyEngine().run(config: cfg)
         XCTAssertEqual(snap.filesCopied, 6)
@@ -364,6 +364,100 @@ final class CopyEngineTests: XCTestCase {
         XCTAssertEqual(snapForce.filesFailed, 0)
         XCTAssertEqual(try fileHashes(under: dst), overwrittenSource)
         XCTAssertEqual(try fileHashes(under: src), overwrittenSource)
+    }
+
+    func testDestinationBoundaryUsesNormalizedComponents() throws {
+        let src = tempDir.appendingPathComponent("src")
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        try Data("a".utf8).write(to: src.appendingPathComponent("a.txt"))
+
+        let sibling = tempDir.appendingPathComponent("src-dest")
+        let siblingSnap = try CopyEngine().run(config: CopyConfiguration(
+            sourcePath: src.path,
+            destinationPath: sibling.path,
+            workers: 1,
+            bufferMB: 1,
+            retries: 0
+        ))
+        XCTAssertEqual(siblingSnap.filesCopied, 1)
+        XCTAssertEqual(siblingSnap.filesFailed, 0)
+        XCTAssertEqual(try Data(contentsOf: sibling.appendingPathComponent("a.txt")), Data("a".utf8))
+
+        let viaParent = src.appendingPathComponent("../src-other")
+        let viaSnap = try CopyEngine().run(config: CopyConfiguration(
+            sourcePath: src.path,
+            destinationPath: viaParent.path,
+            workers: 1,
+            bufferMB: 1,
+            retries: 0
+        ))
+        XCTAssertEqual(viaSnap.filesCopied, 1)
+        XCTAssertEqual(viaSnap.filesFailed, 0)
+
+        let nfcName = "caf\u{00E9}"
+        let nfdName = "cafe\u{0301}"
+        let nfcSrc = tempDir.appendingPathComponent(nfcName)
+        try FileManager.default.createDirectory(at: nfcSrc, withIntermediateDirectories: true)
+        try Data("b".utf8).write(to: nfcSrc.appendingPathComponent("b.txt"))
+        let nfdSibling = tempDir.appendingPathComponent(nfdName + "-dest")
+        let unicodeSnap = try CopyEngine().run(config: CopyConfiguration(
+            sourcePath: nfcSrc.path,
+            destinationPath: nfdSibling.path,
+            workers: 1,
+            bufferMB: 1,
+            retries: 0
+        ))
+        XCTAssertEqual(unicodeSnap.filesCopied, 1)
+        XCTAssertEqual(unicodeSnap.filesFailed, 0)
+
+        let sameNfd = tempDir.appendingPathComponent(nfdName)
+        XCTAssertThrowsError(try CopyEngine().run(config: CopyConfiguration(
+            sourcePath: nfcSrc.path,
+            destinationPath: sameNfd.path,
+            workers: 1,
+            bufferMB: 1
+        ))) { error in
+            guard case CopyEngineError.destinationInsideSource = error else {
+                return XCTFail("Expected destinationInsideSource, got \(error)")
+            }
+        }
+
+        XCTAssertThrowsError(try CopyEngine().run(config: CopyConfiguration(
+            sourcePath: src.path,
+            destinationPath: src.path,
+            workers: 1,
+            bufferMB: 1
+        ))) { error in
+            guard case CopyEngineError.destinationInsideSource = error else {
+                return XCTFail("Expected destinationInsideSource, got \(error)")
+            }
+        }
+
+        XCTAssertThrowsError(try CopyEngine().run(config: CopyConfiguration(
+            sourcePath: src.path,
+            destinationPath: src.appendingPathComponent("nested").path,
+            workers: 1,
+            bufferMB: 1
+        ))) { error in
+            guard case CopyEngineError.destinationInsideSource = error else {
+                return XCTFail("Expected destinationInsideSource, got \(error)")
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: src.appendingPathComponent("nested").path))
+
+        let link = tempDir.appendingPathComponent("src-link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: src)
+        XCTAssertThrowsError(try CopyEngine().run(config: CopyConfiguration(
+            sourcePath: src.path,
+            destinationPath: link.appendingPathComponent("inside").path,
+            workers: 1,
+            bufferMB: 1
+        ))) { error in
+            guard case CopyEngineError.destinationInsideSource = error else {
+                return XCTFail("Expected destinationInsideSource, got \(error)")
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: src.appendingPathComponent("inside").path))
     }
 
     func testMissingSourceThrowsAndWritesNothing() {
