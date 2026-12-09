@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using TurboCopy.Core;
 using Xunit;
 
@@ -394,6 +395,135 @@ public sealed class CopyEngineTests : IDisposable
         Assert.True(last!.IsFinished);
         Assert.Equal(snap.FilesCopied, last.FilesCopied);
         Assert.Equal(1, snap.FilesCopied);
+    }
+
+    [Fact]
+    public void TreeHashesMatchSourceIncludingUnicodeSpacesAndEmptyFiles()
+    {
+        var src = Path.Combine(_root, "src");
+        var nested = Path.Combine(src, "sotto cartella", "名前");
+        var emptyDir = Path.Combine(nested, "vuoti");
+        Directory.CreateDirectory(emptyDir);
+
+        var large = new byte[4 * 1024 * 1024];
+        Array.Fill(large, (byte)0xA5);
+        File.WriteAllBytes(Path.Combine(src, "large.bin"), large);
+        File.WriteAllBytes(Path.Combine(src, "piccolo.dat"), new byte[] { 0x01 });
+        File.WriteAllBytes(Path.Combine(src, "vuoto"), Array.Empty<byte>());
+        File.WriteAllBytes(Path.Combine(src, "nome con spazi.bin"), "spazi nel nome"u8.ToArray());
+        File.WriteAllBytes(Path.Combine(nested, "file èà ß.txt"), "ユニコード èà"u8.ToArray());
+        File.WriteAllBytes(Path.Combine(emptyDir, "empty.txt"), Array.Empty<byte>());
+
+        var sourceBefore = FileHashes(src);
+        Assert.Equal(6, sourceBefore.Count);
+
+        var dst = Path.Combine(_root, "dst");
+        var cfg = new CopyConfiguration(src, dst, workers: 4, bufferMB: 1, retries: 0, resume: true);
+        var snap = new CopyEngine().Run(cfg);
+        Assert.Equal(6, snap.FilesCopied);
+        Assert.Equal(0, snap.FilesFailed);
+        Assert.Equal(sourceBefore, FileHashes(dst));
+        Assert.Equal(sourceBefore, FileHashes(src));
+
+        var replacement = new byte[48 * 1024];
+        Array.Fill(replacement, (byte)0x5A);
+        File.WriteAllBytes(Path.Combine(src, "large.bin"), replacement);
+        var overwrittenSource = FileHashes(src);
+        Assert.NotEqual(sourceBefore["large.bin"], overwrittenSource["large.bin"]);
+
+        var snapOverwrite = new CopyEngine().Run(cfg);
+        Assert.Equal(1, snapOverwrite.FilesCopied);
+        Assert.Equal(5, snapOverwrite.FilesSkipped);
+        Assert.Equal(0, snapOverwrite.FilesFailed);
+        Assert.Equal(overwrittenSource, FileHashes(dst));
+
+        File.WriteAllBytes(Path.Combine(dst, "nome con spazi.bin"), "diverso"u8.ToArray());
+        var force = new CopyConfiguration(src, dst, workers: 4, bufferMB: 1, retries: 0, resume: false);
+        var snapForce = new CopyEngine().Run(force);
+        Assert.Equal(6, snapForce.FilesCopied);
+        Assert.Equal(0, snapForce.FilesFailed);
+        Assert.Equal(overwrittenSource, FileHashes(dst));
+        Assert.Equal(overwrittenSource, FileHashes(src));
+    }
+
+    [Fact]
+    public void UnwritableDestinationRecordsFailureAndWritesNoFile()
+    {
+        var src = Path.Combine(_root, "src");
+        Directory.CreateDirectory(src);
+        File.WriteAllText(Path.Combine(src, "a.txt"), "data");
+
+        var locked = Path.Combine(_root, "locked");
+        Directory.CreateDirectory(locked);
+        var dst = Path.Combine(locked, "out");
+        try
+        {
+            MakeUnwritable(locked);
+            var snap = new CopyEngine().Run(new CopyConfiguration(src, dst, workers: 2, bufferMB: 1, retries: 0));
+            Assert.Equal(0, snap.FilesCopied);
+            Assert.True(snap.FilesFailed > 0);
+            Assert.False(File.Exists(Path.Combine(dst, "a.txt")));
+        }
+        finally
+        {
+            RestoreWritable(locked);
+        }
+    }
+
+    private static void MakeUnwritable(string directory)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var user = System.Security.Principal.WindowsIdentity.GetCurrent().Name;
+            RunIcacls(directory, $"/deny \"{user}:(OI)(CI)(W,WD,AD)\"");
+            return;
+        }
+
+        File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+    }
+
+    private static void RestoreWritable(string directory)
+    {
+        if (!Directory.Exists(directory))
+            return;
+        if (OperatingSystem.IsWindows())
+        {
+            var user = System.Security.Principal.WindowsIdentity.GetCurrent().Name;
+            RunIcacls(directory, $"/remove:d \"{user}\"");
+            return;
+        }
+
+        File.SetUnixFileMode(
+            directory,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
+
+    private static void RunIcacls(string directory, string arguments)
+    {
+        using var process = Process.Start(new ProcessStartInfo
+        {
+            FileName = "icacls",
+            Arguments = $"\"{directory}\" {arguments}",
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false
+        });
+        Assert.NotNull(process);
+        Assert.True(process!.WaitForExit(15000));
+        Assert.Equal(0, process.ExitCode);
+    }
+
+    private static Dictionary<string, string> FileHashes(string root)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+        {
+            var rel = Path.GetRelativePath(root, file);
+            using var sha = SHA256.Create();
+            using var stream = File.OpenRead(file);
+            map[rel] = Convert.ToHexString(sha.ComputeHash(stream));
+        }
+        return map;
     }
 
     private static long Unix(DateTime utc) => new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc)).ToUnixTimeSeconds();
