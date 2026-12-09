@@ -8,6 +8,8 @@
 
 Finder copies one file at a time and first counts everything, so copying thousands of files over Wi-Fi or to an old Time Capsule crawls. TurboCopy starts at once and copies many files in parallel with large buffers, so it fills the bandwidth your connection really has.
 
+TurboCopy is not affiliated with Apple or UGREEN. Time Capsule is a trademark of Apple.
+
 - **Starts immediately**: it copies while it is still exploring the folders, no blocking scan.
 - **Parallel streams** (2–32) and **I/O buffer** (1–32 MB), with ready-made profiles: **Wi-Fi Massima Banda**, **Wi-Fi Bilanciato**, **Cavo Gigabit / NAS**.
 - **Safe writes**: each file is written to a temporary `.turbocopy.tmp` file and renamed only when complete.
@@ -46,7 +48,7 @@ The script builds the app and installs it as `~/Applications/TurboCopy.app` (sig
 2. Pick a **Profilo** or set **Flussi paralleli** and **Buffer I/O** yourself.
 3. Turn on **Simulazione (Dry Run)** the first time to see what would be copied, then press **Avvia Copia**.
 
-- Stopping a copy is safe: half-written files stay as `.turbocopy.tmp` and are redone on the next run.
+- Stopping a copy is safe: pressing **Interrompi** deletes the in-progress `.turbocopy.tmp` file without touching the destination. Only if the app crashes or the network drops mid-transfer can a partial `.turbocopy.tmp` file remain, and the file is redone on the next run.
 - With **Riprendi** on, files with the same size and date at the destination are skipped; the others are overwritten.
 - **Esporta log errori** saves the list of files that could not be copied.
 
@@ -65,7 +67,7 @@ The real limit is still the link and the disks: TurboCopy cannot go faster than 
 
 ## Windows
 
-The Windows app is C# / .NET 8 and WPF, in [`windows/`](windows/). It follows the Mac copy engine: it starts immediately, copies several files at once, writes each file to `.turbocopy.tmp` and renames it only when the file is complete, and it can resume. Symbolic links are not copied. The window is in Italian when Windows is set to Italian, and in English otherwise.
+The Windows app is C# / .NET 8 and WPF, in [`windows/`](windows/). It follows the Mac copy engine: it starts immediately, copies several files at once, writes each file to `.turbocopy.tmp` and renames it only when the file is complete, and it can resume. Symbolic links are not copied. The window is in Italian when Windows is set to Italian, and in English otherwise. Pressing **Stop** leaves `.turbocopy.tmp` in place and does not publish a destination file that looks complete; the file is redone on the next run.
 
 ### Requirements
 
@@ -86,7 +88,8 @@ Windows SmartScreen, or the browser, can warn that the publisher is unknown beca
 From the repository root, on Windows:
 
 ```bash
-dotnet test windows/TurboCopy.sln
+dotnet build windows/TurboCopy.sln -c Release
+dotnet test windows/TurboCopy.sln -c Release
 dotnet publish windows/TurboCopy.App/TurboCopy.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
 ```
 
@@ -115,6 +118,7 @@ swift test
 - `Sources/TurboCopyCore`: copy engine (`CopyEngine.swift`).
 - `Sources/TurboCopyApp`: SwiftUI app. `scripts/build_app.sh` builds the bundle and its Info.plist.
 - `Resources/AppIcon.icns` is the icon; `assets/make_hero.swift` builds `assets/hero.png`.
+- The Windows app and its tests are in `windows/`. See [Windows](#windows).
 
 ## License
 

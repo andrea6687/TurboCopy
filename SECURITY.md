@@ -6,7 +6,7 @@
 
 Please **don't open a public issue** for security problems.
 
-Use GitHub's private reporting instead: go to the [Security tab](https://github.com/andrea6687/TurboCopy/security) and choose **Report a vulnerability**. You'll get an answer as soon as possible, usually within a week.
+GitHub private vulnerability reporting will be turned on when this repository is published. After publication, go to the [Security tab](https://github.com/andrea6687/TurboCopy/security) and choose **Report a vulnerability**. You'll get an answer as soon as possible, usually within a week.
 
 Examples of what to report:
 
@@ -26,6 +26,6 @@ Only the latest version on the `main` branch is supported.
 
 ## Italiano
 
-Per i problemi di sicurezza **non aprire una issue pubblica**: usa la [scheda Security](https://github.com/andrea6687/TurboCopy/security) → **Report a vulnerability**, che è privata.
+Per i problemi di sicurezza **non aprire una issue pubblica**. La segnalazione privata delle vulnerabilità di GitHub verrà attivata alla pubblicazione: da quel momento usa la [scheda Security](https://github.com/andrea6687/TurboCopy/security) → **Report a vulnerability**.
 
 È supportata solo l'ultima versione su `main`. Segnala in particolare: scritture o cancellazioni fuori dalla destinazione scelta (per esempio tramite link simbolici o `..` nei nomi), modifiche alla sorgente, copie date per complete con il file di destinazione incompleto. `install.sh` compila solo il codice di questa cartella e copia l'app in `~/Applications`, senza permessi da amministratore e senza inviare dati.

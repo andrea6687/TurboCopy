@@ -1,11 +1,8 @@
 name: Windows
 
 on:
-  pull_request:
   push:
-    branches:
-      - main
-      - windows-version
+  pull_request:
 
 permissions:
   contents: read
